@@ -24,11 +24,11 @@ test('QA EPUB namespaced roles inherit source alignment while prose obeys saved 
  assert.equal(b.blocks[0].presentation.align,undefined);
  assert.deepEqual(b.blocks.slice(1).map(x=>[x.presentation.role,x.presentation.align]),[['epigraph','right'],['attribution','right']]);
 });
-test('QA source CSS and executable SVG/script cannot enter book markup or source text',async()=>{
+test('QA executable SVG/script and styles are removed, while inert SVG labels survive',async()=>{
  const b=await importBook(epub('<p id="p" onclick="alert(1)">До <span class="accent">курсива</span><svg><script>EVIL_SVG</script><text>EVIL_TEXT</text></svg><script>EVIL_SCRIPT</script> после</p>', '.accent {font-style:italic;font-size:999px;font-family:evil;line-height:0;color:red;background:url(https://evil.test)}'),'qa.epub');
- assert.equal(b.blocks[0].text,'До курсива после');
+ assert.equal(b.blocks[0].text,'До курсиваEVIL_TEXT после');
  assert.match(b.blocks[0].html,/book-italic/);
- assert.doesNotMatch(JSON.stringify(b.blocks),/EVIL_|onclick|<svg|<script|https:|999px|font-family|background/);
+ assert.doesNotMatch(JSON.stringify(b.blocks),/EVIL_SVG|EVIL_SCRIPT|onclick|<svg|<script|https:|999px|font-family|background/);
 });
 test('QA plaintext retains source whitespace and escaped XML-looking content through upgrade',async()=>{
  const original=strToU8('  A & <script>literal</script>\r\nline\n\n  Б  ').buffer;

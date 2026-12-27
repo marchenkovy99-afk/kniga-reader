@@ -89,6 +89,24 @@ try{
  assert.equal(await page.locator('.reading-scroll .book-text').textContent(),prose+sentinel);
  assert.equal(await page.locator('.scroll-plain-source').count(),1);
  results.push({automaticFallback:true,characters:prose.length+sentinel.length});
+ // A user-selected mode survives a full restart; automatic fallback never
+ // changes this preference. Explicit debug URL overrides remain possible.
+ assert.equal(await page.evaluate(()=>localStorage.getItem('libra:reading-mode')),null);
+ await page.goto('https://reader.test/kniga-reader/?reading=pages');
+ await page.locator('[data-book="sample"]').click();
+ await page.waitForFunction(()=>document.querySelector('#book-stage')?.dataset.paginationComplete==='true'&&document.querySelector('#book-stage')?.dataset.readingMode!=='scroll');
+ await page.locator('.reader').evaluate(e=>e.classList.remove('chrome-hidden'));
+ await page.locator('#appearance').click();
+ await page.locator('[data-tab="page"]').click();
+ await page.locator('#toggle-reading-mode').click();
+ await page.waitForFunction(()=>document.querySelector('#book-stage')?.dataset.readingMode==='scroll'&&document.querySelector('#book-stage')?.dataset.layoutState==='ready');
+ const sampleText=await page.locator('.reading-scroll .book-text').textContent();
+ assert.equal(await page.evaluate(()=>localStorage.getItem('libra:reading-mode')),'scroll');
+ await page.goto('https://reader.test/kniga-reader/');
+ await page.locator('[data-book="sample"]').click();
+ await page.waitForFunction(()=>document.querySelector('#book-stage')?.dataset.readingMode==='scroll'&&document.querySelector('#book-stage')?.dataset.layoutState==='ready');
+ assert.equal(await page.locator('.reading-scroll .book-text').textContent(),sampleText,'remembered scrolling mode changed source text');
+ results.push({rememberedReadingMode:true,characters:sampleText.length});
  assert.deepEqual(errors,[]);
  console.log(JSON.stringify(results,null,2));
 }finally{await browser.close();}

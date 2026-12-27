@@ -108,3 +108,43 @@ test('TXT single newlines retain source character offsets in rendered HTML',asyn
   assert.equal(dom.getElementsByTagName('br').length,1);
  }
 });
+
+function extendedEpub(body, extras={}, manifestExtras=''){
+ const wrap=b=>strToU8('<html xmlns="http://www.w3.org/1999/xhtml"><body>'+b+'</body></html>');
+ return zipSync({
+  'META-INF/container.xml':strToU8('<container><rootfile full-path="OPS/book.opf"/></container>'),
+  'OPS/book.opf':strToU8('<package><manifest><item id="c" href="c.xhtml" media-type="application/xhtml+xml"/>'+manifestExtras+'</manifest><spine><itemref idref="c"/></spine></package>'),
+  'OPS/c.xhtml':wrap(body),
+  ...Object.fromEntries(Object.entries(extras).map(([name,value])=>['OPS/'+name,wrap(value)])),
+ });
+}
+test('EPUB retains linked supplementary documents outside spine, with circular links and exact anchor offsets',async()=>{
+ const b=await importBook(extendedEpub(
+  '<h1>Глава</h1><p>Текст <a href="notes%20one.xhtml#n1">1</a> и <a href="notes%20one.xhtml#n2">2</a>.</p><p>Конец основной книги!</p>',
+  {'notes one.xhtml':'<p id="n1">Первое полное примечание — ёж.</p><p id="n2">Второе <a href="appendix.xhtml#end">примечание</a>.</p><a href="c.xhtml">Назад</a>','appendix.xhtml':'<p id="end">Полное приложение: 𝄞 и 🦉.</p><p><a href="notes%20one.xhtml#n1">Обратно</a></p>','nav.xhtml':'<p>Непривязанное оглавление</p>'},
+  '<item id="n" href="notes%20one.xhtml" media-type="application/xhtml+xml"/><item id="a" href="appendix.xhtml" media-type="application/xhtml+xml"/><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>'
+ ),'extra.epub');
+ assert.deepEqual(b.blocks.map(x=>x.text),['Глава','Текст 1 и 2.','Конец основной книги!','Первое полное примечание — ёж.','Второе примечание.','Назад','Полное приложение: 𝄞 и 🦉.','Обратно']);
+ assert.ok(b.blocks.some(x=>x.sourceId==='OPS/notes one.xhtml#n1'));
+ assert.ok(b.blocks.some(x=>x.sourceId==='OPS/appendix.xhtml#end'));
+ assert.match(b.blocks[1].html,/data-note="OPS\/notes one.xhtml#n1"/);
+});
+test('EPUB rejects instead of silently omitting referenced manifest chapters that are missing',async()=>{
+ await assert.rejects(importBook(extendedEpub('<p>Текст <a href="extra.xhtml#n">1</a></p>',{},'<item id="n" href="extra.xhtml" media-type="application/xhtml+xml"/>'),'missing.epub'),/отсутствует|не найден|потерять/i);
+});
+test('EPUB keeps MathML/SVG readable text and image alternative descriptions without active markup',async()=>{
+ const b=await importBook(extendedEpub('<p>Начало <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi><mo>+</mo><mn>2</mn><annotation>словесное пояснение</annotation></math> конец.</p><figure><svg xmlns="http://www.w3.org/2000/svg"><title>Схема</title><text>Подпись <tspan>целиком</tspan></text><script>evil()</script></svg><figcaption>Под рисунком</figcaption></figure><p><img src="missing.png" alt="Длинное описание иллюстрации: Ё, 🦉."/> После.</p>'),'readable.epub');
+ const text=b.blocks.map(x=>x.text).join('|'),html=b.blocks.map(x=>x.html).join('');
+ assert.match(text,/Начало x\+2словесное пояснение конец\./);
+ assert.match(text,/СхемаПодпись целиком/);
+ assert.match(text,/Под рисунком/);
+ assert.match(text,/Длинное описание иллюстрации: Ё, 🦉\./);
+ assert.doesNotMatch(html,/<svg|<math|<script|evil\(\)/);
+ assert.ok(b.warnings.length);
+});
+
+test('FB2 inline title and stanza words keep the whitespace between inline elements',async()=>{
+ const b=await parse('<FictionBook><body><title><emphasis>Два</emphasis> <strong>слова</strong></title><poem><stanza><v>Строка А</v><v>Строка Б</v></stanza></poem></body></FictionBook>');
+ assert.deepEqual(b.blocks.map(x=>x.text),['Два слова','Строка АСтрока Б']);
+ assert.match(b.blocks[1].html,/Строка А<br\/>Строка Б/);
+});

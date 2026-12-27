@@ -38,7 +38,9 @@ const readerEngine=new URLSearchParams(location.search).get('engine')==='legacy'
 let readerPageRenderer=null,paginationComplete=true,geometryRecovery=0,readerLayoutWidth=0;
 const shownSourceWarnings=new Set();
 let originalPreviewCleanup=null;
-let scrollReader=null,preferScroll=new URLSearchParams(location.search).get('reading')==='scroll';
+const readingModeOverride=new URLSearchParams(location.search).get('reading');
+let scrollReader=null,preferScroll=readingModeOverride==='scroll';
+if(!['scroll','pages'].includes(readingModeOverride))try{preferScroll=localStorage.getItem('libra:reading-mode')==='scroll';}catch{}
 let libraryView='grid',librarySort='recent',libraryCollection='',libraryQuery='',librarySearchOpen=false,readingTouched=false,selectionUI=null,pendingJump=null;
 try{if(localStorage.getItem('libra:shelf-view')==='list')libraryView='list';const sort=localStorage.getItem('libra:shelf-sort');if(['recent','title','author','progress'].includes(sort))librarySort=sort;}catch{}
 let cloud=null,cloudPoll=null,authListenerRegistered=false,settingsUpdatedAt=0,globalSettings={...defaults},pageNodes=[],libraryStatusFilter='';
@@ -634,7 +636,7 @@ function showSettings(){
  for(const [id,key] of [['font-select','font'],['align-select','align']]){const e=document.getElementById(id);if(e){e.value=settings[key];e.onchange=()=>change(key,e.value);}}
  for(const [id,key] of [['hyphens-check','hyphens']]){const e=document.getElementById(id);if(e)e.onchange=()=>change(key,e.checked);}
  document.querySelectorAll('[data-theme-choice]').forEach(b=>b.onclick=()=>{settings.theme=b.dataset.themeChoice;theme();saveSettings();showSettings();});
- document.querySelector('#toggle-reading-mode')?.addEventListener('click',()=>{preferScroll=!scrollReader;closeSheet();scheduleLayout();});
+ document.querySelector('#toggle-reading-mode')?.addEventListener('click',()=>{preferScroll=!scrollReader;try{localStorage.setItem('libra:reading-mode',preferScroll?'scroll':'pages');}catch{}closeSheet();scheduleLayout();});
  document.querySelector('#reset-settings').onclick=()=>{settings={...defaults};theme();saveSettings();showSettings();layout();};
 }
 

@@ -1,7 +1,7 @@
 import { unzipSync } from 'fflate';
 import {PRESENTATION_VERSION,sourceStyles,blockPresentation,presentationClasses} from './book-presentation.js';
 const MAX_FILE=20*1024*1024, MAX_EXPANDED=60*1024*1024;
-export const SOURCE_AUDIT_VERSION=1;
+export const SOURCE_AUDIT_VERSION=2;
 const elements=n=>Array.from(n.childNodes||[]).filter(x=>x.nodeType===1);
 const tag=n=>(n.localName||n.nodeName||'').split(':').at(-1).toLowerCase();
 const all=(n,t)=>Array.from(n.getElementsByTagName('*')).filter(x=>tag(x)===t);
@@ -59,7 +59,8 @@ const mimeFor=p=>({'png':'image/png','jpg':'image/jpeg','jpeg':'image/jpeg','gif
 function imageData(bytes,mime){if(!bytes||!/^image\/(png|jpeg|gif|webp)$/.test(mime))return null;return `data:${mime};base64,${base64(bytes)}`;}
 function convert(doc,root,ctx){
  const blocks=[];
- const excluded=new Set(['script','style','iframe','object','embed','form','input','button','audio','video','svg','math']);
+ const excluded=new Set(['script','style','iframe','embed','form','input','button']);
+ const textualFallback=new Set(['object','audio','video','svg','math']);
  const blockTags=new Set(['p','v','section','div','title','subtitle','text-author','blockquote','poem','stanza','epigraph','cite','h1','h2','h3','h4','h5','h6','ul','ol','table','image','img','pre','empty-line','figure','figcaption','article','aside','header','footer','nav','dl','dt','dd','address','hr']);
  const isText=n=>n.nodeType===3||n.nodeType===4;
  const isBlock=n=>n.nodeType===1&&blockTags.has(tag(n));
@@ -67,8 +68,9 @@ function convert(doc,root,ctx){
  // Insert breaks between actual line elements, not between arbitrary inline runs.
  function lines(n){
   let html='',previousLine=false;
-  for(const child of Array.from(n.childNodes)){
-   if(isText(child)&&!child.nodeValue.trim())continue;
+  const children=Array.from(n.childNodes);
+  for(const [i,child] of children.entries()){
+   if(isText(child)&&!child.nodeValue.trim()&&(!html||previousLine||isBlock(children[i+1]||{})||i===children.length-1))continue;
    const line=isBlock(child);
    if(html&&(line||previousLine))html+='<br/>';
    html+=safe(child);previousLine=line;
@@ -79,12 +81,14 @@ function convert(doc,root,ctx){
  // to the document, excluding unsupported executable content and image notices.
  const auditSource=n=>{
   if(isText(n))return n.nodeValue;
-  if(n.nodeType!==1||excluded.has(tag(n))||['img','image'].includes(tag(n)))return '';
+  if(n.nodeType!==1||excluded.has(tag(n)))return '';
+  if(['img','image'].includes(tag(n)))return n.getAttribute('alt')||'';
   return Array.from(n.childNodes).map(auditSource).join('');
  };
  const auditOutput=n=>{
   if(isText(n))return n.nodeValue;
   if(n.nodeType!==1||n.getAttribute('data-libra-generated')==='image-warning')return '';
+  if(tag(n)==='img')return n.getAttribute('alt')||'';
   return Array.from(n.childNodes).map(auditOutput).join('');
  };
  const sourceParts=[];let deferredAnchors=[];
@@ -103,11 +107,16 @@ function convert(doc,root,ctx){
   const t=tag(n);
   if(excluded.has(t)){ctx.warnings.add('Исполняемые или неподдерживаемые элементы не отображаются.');return '';}
   const inner=()=>Array.from(n.childNodes).map(safe).join('');
+  if(textualFallback.has(t)){
+   ctx.warnings.add('Графика, формулы и мультимедиа могут отображаться только как исходный читаемый текст.');
+   return inner();
+  }
   if(t==='image'||t==='img'){
    const ref=n.getAttribute('l:href')||n.getAttribute('xlink:href')||n.getAttribute('href')||n.getAttribute('src');
    const src=ctx.image(ref);
-   if(!src){ctx.warnings.add('Часть изображений недоступна или имеет неподдерживаемый формат.');return '<span data-libra-generated="image-warning">[Изображение недоступно]</span>';}
-   return `<img src="${src}" alt="${escapeHTML(n.getAttribute('alt')||'Иллюстрация')}" />`;
+   const alt=n.getAttribute('alt')||'';
+   if(!src){ctx.warnings.add('Часть изображений недоступна или имеет неподдерживаемый формат.');return alt?escapeHTML(alt):'<span data-libra-generated="image-warning">[Изображение недоступно]</span>';}
+   return `<img src="${src}" alt="${escapeHTML(alt)}" />`;
   }
   if(t==='a'){
    const href=n.getAttribute('l:href')||n.getAttribute('xlink:href')||n.getAttribute('href')||'';
@@ -215,11 +224,18 @@ function epub(files,name){
  const manifest=new Map(all(opf,'item').map(x=>[x.getAttribute('id'),x]));
  const spine=all(opf,'itemref');if(!spine.length)throw new Error('В EPUB нет порядка глав (spine).');
  const warnings=new Set(),blocks=[];
+ const isReadable=item=>item&&['application/xhtml+xml','text/html'].includes(item.getAttribute('media-type'));
+ const readableByPath=new Map([...manifest.values()].filter(isReadable).map(item=>[path(opfPath,item.getAttribute('href')),item]).filter(([file])=>file));
+ // Keep the entire spine in its original order, then append reachable
+ // supplementary XHTML (notes/appendices). Schedule each linked file once,
+ // including links found in supplementary documents; cycles cannot duplicate it.
+ const queue=spine.map(entry=>manifest.get(entry.getAttribute('idref')));
+ const scheduled=new Set(queue.map(item=>item&&path(opfPath,item.getAttribute('href'))).filter(Boolean));
  let index=0;
- for(const entry of spine){
-  const item=manifest.get(entry.getAttribute('idref'));const file=item&&path(opfPath,item.getAttribute('href'));
+ for(const item of queue){
+  const file=item&&path(opfPath,item.getAttribute('href'));
   if(!file||!files[file])throw new Error('Одна из глав EPUB отсутствует. Импорт отменён, чтобы не потерять текст.');
-  if(!['application/xhtml+xml','text/html'].includes(item.getAttribute('media-type')))throw new Error('Одна из глав EPUB имеет неподдерживаемый формат.');
+  if(!isReadable(item))throw new Error('Одна из глав EPUB имеет неподдерживаемый формат.');
   const source=epubSource(files[file]);
   const doc=xml(source);const body=first(doc,'body');if(!body)throw new Error('Повреждена глава EPUB.');
   const localStyles=all(doc,'link').filter(n=>(n.getAttribute('rel')||'').split(/\s+/).includes('stylesheet')).flatMap(n=>{
@@ -229,7 +245,11 @@ function epub(files,name){
   const ctx={index,warnings,style,id:x=>x?`${file}#${x}`:null,link:ref=>{
    if(!ref)return null;
    const hash=ref.indexOf('#'),dest=hash<0?ref:ref.slice(0,hash),fragment=hash<0?'':decodeReference(ref.slice(hash+1));
-   const p=dest?path(file,dest):file;return p&&files[p]&&fragment!==null?`${p}#${fragment||'top'}`:null;
+   const p=dest?path(file,dest):file;
+   if(!p||fragment===null||!readableByPath.has(p))return null;
+   if(!files[p])throw new Error('В EPUB отсутствует связанный текстовый документ. Импорт отменён, чтобы не потерять текст.');
+   if(!scheduled.has(p)){scheduled.add(p);queue.push(readableByPath.get(p));}
+   return `${p}#${fragment||'top'}`;
   },image:ref=>{const p=ref&&path(file,ref);return p?imageData(files[p],mimeFor(p)):null;}};
   const part=convert(doc,body,ctx);if(part[0]){const top=`${file}#top`;if(!part[0].sourceId)part[0].sourceId=top;part[0].sourceAliases=[{id:top,offset:0},...(part[0].sourceAliases||[]).filter(a=>a.id!==top)];}
   blocks.push(...part);index=ctx.index;
