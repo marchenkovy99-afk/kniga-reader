@@ -870,3 +870,18 @@ body:not(.reading) .notice{bottom:calc(80px + env(safe-area-inset-bottom,0px))}
 .library .book-grid:not(.list-view) .book-meta h3{padding-right:0}
 .library .book-grid:not(.list-view) .book-meta span{display:flex;align-items:center;min-height:44px;padding-right:43px;overflow-wrap:anywhere;font-size:10px;line-height:1.35}
 .library .book-grid:not(.list-view) .book-more{position:absolute;top:auto;bottom:0;right:-3px;margin:0}
+
+/* Page numbers in the table of contents use the currently measured layout.
+   They remain secondary and never compress the chapter name into a fixed width. */
+.chapter-row .chapter-page{flex:none;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap;margin-left:auto}
+.source-integrity-warning{padding:14px 16px;border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:8px;background:var(--surface);line-height:1.55}
+.source-integrity-warning p{margin:8px 0 0}
+.note-text .note-block{margin:0 0 .75em;overflow-wrap:anywhere}
+
+/* Independent, full-height original-file viewer. It has no writing controls. */
+#sheet.source-original-sheet[open]{display:flex;flex-direction:column;width:100%;height:100dvh;max-width:100%;max-height:100dvh;margin:0;border:0;border-radius:0;background:var(--paper);overflow:hidden;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px);box-sizing:border-box}
+.source-original-sheet .handle{display:none}
+.source-original-sheet .sheet-header{flex:none;background:var(--paper);border-bottom:1px solid var(--line);padding:4px 14px}
+.source-original-sheet .sheet-content{display:flex;flex-direction:column;flex:1;min-height:0;padding:0;overflow:hidden}
+.original-reader-disclaimer{flex:none;margin:0;padding:8px 14px;background:var(--soft);color:var(--muted);font-size:12px;line-height:1.4}
+.source-original-stage{position:relative;flex:1;min-height:0;overflow:hidden}

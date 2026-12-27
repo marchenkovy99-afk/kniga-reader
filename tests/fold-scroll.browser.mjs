@@ -46,6 +46,11 @@ try{
   assert.equal(await scroll.locator('.book-text').textContent(),expected);
   // Search and jump into a long source block: scroll mode should preserve the full text.
   await page.waitForTimeout(100);
+  // A single very long paragraph must be seekable inside the paragraph,
+  // not treated as one fictitious page/block when dragging the progress slider.
+  await page.locator('#reading-progress').evaluate(el=>{el.value=String(Math.floor(Number(el.max)/2));el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));});
+  await page.waitForTimeout(350);
+  const middle=await savedAnchor();assert.equal(middle?.block,1);assert.ok(middle.offset>prose.length*.4&&middle.offset<prose.length*.6,JSON.stringify(middle));
   await scroll.evaluate(el=>{el.scrollTop=el.scrollHeight*.35;});
   await page.waitForTimeout(300);
   const position=await page.locator('#reading-percent').textContent(),originalAnchor=await savedAnchor();

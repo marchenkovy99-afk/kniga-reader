@@ -1,6 +1,7 @@
 import { unzipSync } from 'fflate';
 import {PRESENTATION_VERSION,sourceStyles,blockPresentation,presentationClasses} from './book-presentation.js';
 const MAX_FILE=20*1024*1024, MAX_EXPANDED=60*1024*1024;
+export const SOURCE_AUDIT_VERSION=1;
 const elements=n=>Array.from(n.childNodes||[]).filter(x=>x.nodeType===1);
 const tag=n=>(n.localName||n.nodeName||'').split(':').at(-1).toLowerCase();
 const all=(n,t)=>Array.from(n.getElementsByTagName('*')).filter(x=>tag(x)===t);
@@ -10,7 +11,8 @@ export const escapeHTML=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&l
 export function decode(bytes) {
  const head=new TextDecoder().decode(bytes.subarray(0,180));
  const encoding=head.match(/encoding\s*=\s*["']([^"']+)/i)?.[1];
- if(bytes[0]===255&&bytes[1]===254)return new TextDecoder('utf-16le').decode(bytes);
+ if(bytes[0]===255&&bytes[1]===254||bytes[0]===60&&bytes[1]===0)return new TextDecoder('utf-16le').decode(bytes);
+ if(bytes[0]===254&&bytes[1]===255||bytes[0]===0&&bytes[1]===60)return new TextDecoder('utf-16be').decode(bytes);
  try {return new TextDecoder(encoding||'utf-8',{fatal:true}).decode(bytes);} catch {return new TextDecoder('windows-1251').decode(bytes);}
 }
 function xml(text){
@@ -41,10 +43,15 @@ function unzip(bytes){
   return true;
  }});}catch(e){throw new Error(/Лимит|Небезопасный/.test(e.message)?e.message:'Архив книги повреждён.');}
 }
+function decodeReference(value){try{return decodeURIComponent(value);}catch{return null;}}
 function path(base,relative){
- if(/^(?:[a-z][\w+.-]*:|\/\/|\/)/i.test(relative))return null;
+ if(!relative||/^(?:[a-z][\w+.-]*:|\/\/|\/)/i.test(relative))return null;
  const stack=base.split('/').slice(0,-1);
- for(const p of relative.split('/')){if(p==='..'){if(!stack.length)return null;stack.pop();}else if(p&&p!=='.')stack.push(p);}
+ for(const segment of relative.split('/')){
+  const p=decodeReference(segment);
+  if(p===null||/[\/\\\u0000]/.test(p))return null;
+  if(p==='..'){if(!stack.length)return null;stack.pop();}else if(p&&p!=='.')stack.push(p);
+ }
  return stack.join('/');
 }
 function base64(bytes){let s='';for(let i=0;i<bytes.length;i+=8192)s+=String.fromCharCode(...bytes.subarray(i,i+8192));return btoa(s);}
@@ -80,8 +87,14 @@ function convert(doc,root,ctx){
   if(n.nodeType!==1||n.getAttribute('data-libra-generated')==='image-warning')return '';
   return Array.from(n.childNodes).map(auditOutput).join('');
  };
- const sourceParts=[];
+ const sourceParts=[];let deferredAnchors=[];
  function safe(n){
+  const converted=safeContent(n);
+  if(n.nodeType!==1||excluded.has(tag(n)))return converted;
+  const id=ctx.id(n.getAttribute('id')||'');
+  return id?`<span data-libra-source-anchor="${escapeHTML(id)}"></span>${converted}`:converted;
+ }
+ function safeContent(n){
   if(isText(n)){
    let pre=false;for(let p=n.parentNode;p?.nodeType===1;p=p.parentNode)if(tag(p)==='pre'){pre=true;break;}
    return escapeHTML(pre?n.nodeValue:n.nodeValue.replace(/[ \t\r\n]+/g,' '));
@@ -113,9 +126,27 @@ function convert(doc,root,ctx){
   let html=children?children.map(safe).join(''):tag(n)==='title'?lines(n):Array.from(n.childNodes).map(safe).join('');
   if(!children&&['img','image','empty-line','br','table','ul','ol','stanza'].includes(tag(n)))html=safe(n);
   const parsed=xml(`<r>${html}</r>`).documentElement,text=parsed.textContent;
-  if(!text.trim()&&!html.includes('<img')&&!html.includes('<br'))return;
+  const sourceAliases=[];let offset=0;
+  function collectAnchors(node){
+   if(isText(node)){offset+=node.nodeValue.length;return;}
+   if(node.nodeType!==1)return;
+   const alias=node.getAttribute('data-libra-source-anchor');
+   if(alias&&!sourceAliases.some(a=>a.id===alias))sourceAliases.push({id:alias,offset});
+   for(const child of Array.from(node.childNodes))collectAnchors(child);
+  }
+  collectAnchors(parsed);
+  // Markers are transient. In particular do not insert spans into the rendered
+  // table/list structure. Aliases refer to original UTF-16 text offsets.
+  html=html.replace(/<span data-libra-source-anchor="[^"]*"><\/span>/g,'');
+  const primary=sourceId||(children?null:ctx.id(n.getAttribute('id')||''))||null;
+  if(!text.trim()&&!html.includes('<img')&&!html.includes('<br')){
+   for(const id of [primary,...sourceAliases.map(a=>a.id)])if(id&&!deferredAnchors.includes(id))deferredAnchors.push(id);
+   return;
+  }
   sourceParts.push(auditOutput(parsed));
-  blocks.push({id:`b${ctx.index++}`,type,html,text,sourceId:sourceId||(children?null:ctx.id(n.getAttribute('id')||''))||null,presentation:blockPresentation(n,ctx.style)});
+  for(const id of deferredAnchors)if(!sourceAliases.some(a=>a.id===id))sourceAliases.push({id,offset:0});
+  deferredAnchors=[];
+  blocks.push({id:`b${ctx.index++}`,type,html,text,sourceId:primary,...(sourceAliases.length?{sourceAliases}:{}),presentation:blockPresentation(n,ctx.style)});
  };
  function visit(n,sourceId=null){
   if(n.nodeType!==1)return;
@@ -143,6 +174,7 @@ function convert(doc,root,ctx){
   flush();
  }
  visit(root);
+ if(deferredAnchors.length&&blocks.length){const last=blocks.at(-1),aliases=last.sourceAliases||[];for(const id of deferredAnchors)if(!aliases.some(a=>a.id===id))aliases.push({id,offset:last.text.length});last.sourceAliases=aliases;}
  const nonWhitespace=value=>value.replace(/\s/gu,'');
  if(nonWhitespace(auditSource(root))!==nonWhitespace(sourceParts.join('')))
   throw new Error('Импорт остановлен: обнаружено расхождение с исходным текстом. Файл не усечён.');
@@ -153,7 +185,7 @@ function finish(book){
  const chars=book.blocks.reduce((a,b)=>a+b.text.length,0);
  if(chars>2_000_000)throw new Error('В черновой версии поддерживаются книги до 2 млн символов. Файл не усечён.');
  const chapters=book.blocks.flatMap((b,i)=>['h2','h3'].includes(b.type)?[{title:b.text,block:i,level:b.type==='h3'?2:1}]:[]);
-  return {...book,presentationVersion:PRESENTATION_VERSION,chapters:chapters.length?chapters:[{title:'Начало книги',block:0}],chars};
+  return {...book,presentationVersion:PRESENTATION_VERSION,sourceAuditVersion:SOURCE_AUDIT_VERSION,sourceIntegrity:'verified',chapters:chapters.length?chapters:[{title:'Начало книги',block:0}],chars};
 }
 function fb2(bytes,name){
  const doc=xml(decode(bytes));
@@ -166,7 +198,7 @@ function fb2(bytes,name){
   const data=node.textContent.replace(/\s/g,'');if(!/^[A-Za-z0-9+/]*={0,2}$/.test(data))return null;
   return `data:${mime};base64,${data}`;
  };
- const ctx={index:0,warnings,image,style:sourceStyles(),id:x=>x||null,link:x=>x.startsWith('#')?x.slice(1):null};
+ const ctx={index:0,warnings,image,style:sourceStyles(),id:x=>x||null,link:x=>x.startsWith('#')?decodeReference(x.slice(1)):null};
  const blocks=elements(doc.documentElement).filter(x=>tag(x)==='body').flatMap(x=>convert(doc,x,ctx));
  const authors=info?all(info,'author').map(x=>['first-name','middle-name','last-name'].map(t=>content(first(x,t))).filter(Boolean).join(' ')).filter(Boolean).join(', '):'';
  const cover=info?first(first(info,'coverpage')||info,'image'):null;
@@ -175,7 +207,8 @@ function fb2(bytes,name){
 function epub(files,name){
  if(files['META-INF/encryption.xml'])throw new Error('EPUB с шифрованием или DRM пока не поддерживается.');
  const container=files['META-INF/container.xml'];if(!container)throw new Error('В EPUB отсутствует container.xml.');
- const opfPath=first(xml(decode(container)),'rootfile')?.getAttribute('full-path');
+ const rootRef=first(xml(decode(container)),'rootfile')?.getAttribute('full-path');
+ const opfPath=rootRef&&(files[rootRef]?rootRef:path('',rootRef));
  if(!opfPath||!files[opfPath])throw new Error('В EPUB не найдено описание книги.');
  const opf=xml(decode(files[opfPath]));
  if(all(opf,'meta').some(x=>x.getAttribute('property')==='rendition:layout'&&content(x)==='pre-paginated'))throw new Error('EPUB с фиксированной вёрсткой пока не поддерживается.');
@@ -194,9 +227,11 @@ function epub(files,name){
   });
   const style=sourceStyles([...localStyles,...all(doc,'style').map(n=>n.textContent)]);
   const ctx={index,warnings,style,id:x=>x?`${file}#${x}`:null,link:ref=>{
-   if(!ref.includes('#'))return null;const [dest,id]=ref.split('#');const p=dest?path(file,dest):file;return p?`${p}#${id}`:null;
+   if(!ref)return null;
+   const hash=ref.indexOf('#'),dest=hash<0?ref:ref.slice(0,hash),fragment=hash<0?'':decodeReference(ref.slice(hash+1));
+   const p=dest?path(file,dest):file;return p&&files[p]&&fragment!==null?`${p}#${fragment||'top'}`:null;
   },image:ref=>{const p=ref&&path(file,ref);return p?imageData(files[p],mimeFor(p)):null;}};
-  const part=convert(doc,body,ctx);if(part[0]&&!part[0].sourceId)part[0].sourceId=`${file}#top`;
+  const part=convert(doc,body,ctx);if(part[0]){const top=`${file}#top`;if(!part[0].sourceId)part[0].sourceId=top;part[0].sourceAliases=[{id:top,offset:0},...(part[0].sourceAliases||[]).filter(a=>a.id!==top)];}
   blocks.push(...part);index=ctx.index;
  }
  const coverItem=[...manifest.values()].find(x=>(x.getAttribute('properties')||'').split(' ').includes('cover-image'));

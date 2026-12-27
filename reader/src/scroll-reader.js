@@ -1,6 +1,7 @@
 import {createPageRenderer} from './page-renderer.js';
 import {applyTypography} from './typography.js';
 import {migrateAnchor} from './document-model.js';
+import {createSourceProgress} from './reading-features.js';
 
 /** Last-resort reading surface. No truncation, page height or flipbook clipping. */
 export function createScrollReader(stage,{model,settings,width,onAnchor=()=>{},onMarkup=()=>{}}){
@@ -9,7 +10,7 @@ export function createScrollReader(stage,{model,settings,width,onAnchor=()=>{},o
  const article=doc.createElement('article');article.className='book-page scroll-book-page';article.setAttribute('aria-hidden','false');
  const text=doc.createElement('div');text.className='book-text scroll-book-text';text.dataset.engine='dom';
  applyTypography(text,settings,width);
- const pages=[],nodes=[];
+ const pages=[],nodes=[],sourceProgress=createSourceProgress(model.blocks);
  for(const [index,block] of model.blocks.entries()){
   const part={block:index,from:0,to:block.text.length};
   let paragraph;
@@ -64,7 +65,8 @@ export function createScrollReader(stage,{model,settings,width,onAnchor=()=>{},o
   const position=migrateAnchor(model,target),paragraph=nodes[position.block];
   const rect=rangeAt(positionIn(paragraph,position.offset))||paragraph.getBoundingClientRect();
   const top=viewport.getBoundingClientRect().top,revision=++programmatic;ignoreScroll=true;
-  viewport.scrollTop+=rect.top-top-Math.min(8,viewport.clientHeight/4);
+  if(position.block===nodes.length-1&&position.offset===model.blocks[position.block].text.length)viewport.scrollTop=viewport.scrollHeight;
+  else viewport.scrollTop+=rect.top-top-Math.min(8,viewport.clientHeight/4);
   win.requestAnimationFrame(()=>win.requestAnimationFrame(()=>{if(revision===programmatic)ignoreScroll=false;}));
  }
  function handleScroll(){
@@ -78,5 +80,5 @@ export function createScrollReader(stage,{model,settings,width,onAnchor=()=>{},o
   text.normalize();onMarkup(article);
  }
  function destroy(){disposed=true;win.cancelAnimationFrame(frame);viewport.removeEventListener('scroll',handleScroll);viewport.remove();}
- return {pages,viewport,getAnchor,scrollToAnchor,turn,refreshMarkup,destroy};
+ return {pages,viewport,getAnchor,scrollToAnchor,turn,refreshMarkup,destroy,sourceProgress};
 }

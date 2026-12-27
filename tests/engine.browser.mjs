@@ -68,4 +68,4 @@ try{
   }finally{await browser.close();}
  }
 }finally{server.close();}
-if((process.env.ENGINE_BROWSERS||'chromium,webkit').split(',').includes('chromium'))for(const test of ['fold-scroll','fold-usability'])execFileSync(process.execPath,[join(root,`tests/${test}.browser.mjs`)],{cwd:root,stdio:'inherit'});
+if((process.env.ENGINE_BROWSERS||'chromium,webkit').split(',').includes('chromium'))for(const test of ['fold-scroll','fold-usability','deep-reader-ui'])execFileSync(process.execPath,[join(root,`tests/${test}.browser.mjs`)],{cwd:root,stdio:'inherit'});

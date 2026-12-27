@@ -29,3 +29,48 @@ export function mergeAnnotations(...groups){
  }
  return [...map.values()].slice(-500);
 }
+
+/** Source links may address a nested element or the beginning of a chapter file. */
+export function findSourceAnchor(blocks,id){
+ for(let block=0;block<blocks.length;block++){
+  const source=blocks[block];
+  const alias=source.sourceAliases?.find(a=>a.id===id);
+  if(alias)return {block,offset:Math.max(0,Math.min(source.text.length,Number(alias.offset)||0))};
+  if(source.sourceId===id)return {block,offset:0};
+ }
+ return null;
+}
+
+/** Preserve UTF-16 offsets; repeated lower-casing can expand Unicode characters
+ * and make an otherwise correct search jump point into the wrong word. */
+export function searchBookText(blocks,query,limit=50){
+ const q=String(query).trim();if(q.length<2)return {total:0,matches:[]};
+ const expression=new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'giu');
+ let total=0;const matches=[];
+ for(let block=0;block<blocks.length;block++){
+  const text=blocks[block].text;
+  for(const match of text.matchAll(expression)){
+   total++;
+   if(matches.length<limit)matches.push({block,offset:match.index,text:text.slice(Math.max(0,match.index-35),match.index+match[0].length+70)});
+  }
+ }
+ return {total,matches};
+}
+
+/** One source unit per UTF-16 code unit, plus one for image/empty blocks. */
+export function createSourceProgress(blocks){
+ const starts=[0];
+ for(const block of blocks)starts.push(starts.at(-1)+Math.max(1,block.text.length));
+ const length=starts.at(-1);
+ function position(anchor){
+  const block=Math.max(0,Math.min(blocks.length-1,anchor.block));
+  return starts[block]+Math.max(0,Math.min(blocks[block].text.length,anchor.offset));
+ }
+ function anchorAt(value){
+  const at=Math.max(0,Math.min(length,Math.round(Number(value)||0)));
+  let lo=0,hi=blocks.length-1;
+  while(lo<hi){const mid=Math.ceil((lo+hi)/2);if(starts[mid]<=at)lo=mid;else hi=mid-1;}
+  return {block:lo,offset:Math.min(blocks[lo].text.length,at-starts[lo])};
+ }
+ return {length,position,anchorAt};
+}
