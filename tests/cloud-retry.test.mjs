@@ -27,7 +27,7 @@ function harness({preferences={},session={},api=null,bookList=[],callbacks={}}={
    uploads.push(JSON.parse(opts.body));return Response.json({saved:true});
   }
  };
- const context={bookBelongsToAccount,pendingForAccount,bookAppearanceKey,latestBookAppearance,latestReadingSettings,crypto:globalThis.crypto,Response,storage,sessionStorage:{getItem:k=>tabs.get(k)||null,setItem:(k,v)=>tabs.set(k,v)},
+ const context={TextEncoder,bookBelongsToAccount,pendingForAccount,bookAppearanceKey,latestBookAppearance,latestReadingSettings,crypto:globalThis.crypto,Response,storage,sessionStorage:{getItem:k=>tabs.get(k)||null,setItem:(k,v)=>tabs.set(k,v)},
    supabaseTransport:transport,shelfState:createShelfState(storage),
    mergeMarks:(...groups)=>groups.flat(),mergeAnnotations:(...groups)=>groups.flat(),
    newestState:(rows,key)=>rows.filter(x=>x.key===key).sort((a,b)=>b.clientUpdatedAt-a.clientUpdatedAt)[0],
@@ -253,4 +253,16 @@ test('a downloaded reading progress update refreshes the library without adding 
  await h.cloud.sync();
  assert.equal(updated.length,1);
  assert.deepEqual(renders,['refresh']);
+});
+
+test('oversized notes remain queued locally without blocking other reading states',async()=>{
+ const bookKey='position:'+'a'.repeat(64),otherKey='position:'+'b'.repeat(64);
+ const h=harness({preferences:{'cloud-owner':'owner-1'}});
+ h.cloud.owner='owner-1';h.cloud.deviceId='device-1';
+ await h.cloud.queue(bookKey,{anchor:{block:0,offset:0},annotations:[{text:'Ж'.repeat(130000)}]},10);
+ await h.cloud.queue(otherKey,{anchor:{block:1,offset:0}},20);
+ await h.cloud.sync();
+ assert.ok(h.cloud.pending[bookKey]);assert.equal(h.cloud.pending[otherKey],undefined);
+ assert.ok(h.uploads.some(x=>x.key===otherKey));assert.ok(!h.uploads.some(x=>x.key===bookKey));
+ assert.equal(h.cloud.oversized,1);assert.match(h.cloud.status,/не помещается/);
 });

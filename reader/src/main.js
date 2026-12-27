@@ -28,6 +28,7 @@ import {describeReadingGeometry,diagnosticSummary} from './reader-diagnostics.js
 import {sha256} from 'js-sha256';
 import {createAppearanceWriter} from './appearance-writer.js';
 import {createPaginationCache} from './pagination-cache.js';
+import {BACKUP_VERSION,MAX_BACKUP_SIZE,MAX_BACKUP_BOOKS,coordinateSignature,validateBackup,mergeBackupProgress,backupAppearance,validSourceAnchor} from './backup.js';
 const app=document.querySelector('#app');
 const paths={grid:'M3 3h7v7H3V3Zm11 0h7v7h-7V3ZM3 14h7v7H3v-7Zm11 0h7v7h-7v-7Z',user:'M20 21v-2a7 7 0 0 0-14 0v2M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z',moon:'M20.985 12.486a9 9 0 1 1-9.47-9.47c.405-.031.641.446.393.768a7 7 0 0 0 8.309 8.309c.322-.248.799-.012.768.393Z',cloud:'M7 18a5 5 0 0 1-.7-9.95A6 6 0 0 1 18 7a5.5 5.5 0 0 1 0 11H7Z',book:'M4 4h6a4 4 0 0 1 4 4v13a5 5 0 0 0-5-3H4V4Zm16 0h-6a4 4 0 0 0-4 4v13a5 5 0 0 1 5-3h5V4Z',plus:'M12 5v14M5 12h14',back:'m14 5-7 7 7 7',next:'m10 5 7 7-7 7',bookmark:'M6 3h12v18l-6-4-6 4V3Z',search:'M21 21l-5-5M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z',list:'M9 5h12M9 12h12M9 19h12M3 5h1M3 12h1M3 19h1',close:'m6 6 12 12M6 18 18 6',sun:'M12 3v2M12 19v2M3 12h2M19 12h2M5.64 5.64l1.42 1.42M16.94 16.94l1.42 1.42M5.64 18.36l1.42-1.42M16.94 7.06l1.42-1.42M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z',sort:'M4 7h16M7 12h10M10 17h4',more:'M5 12h.01M12 12h.01M19 12h.01',download:'M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5',check:'m5 12 4 4 10-10',upload:'M12 16V3m-5 5 5-5 5 5M4 16v5h16v-5'};
 const icon=(name,cls='')=>`<svg class="icon ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[name]||paths.book}"/></svg>`;
@@ -38,8 +39,8 @@ let readerPageRenderer=null,paginationComplete=true,geometryRecovery=0,readerLay
 const shownSourceWarnings=new Set();
 let originalPreviewCleanup=null;
 let scrollReader=null,preferScroll=new URLSearchParams(location.search).get('reading')==='scroll';
-let libraryView='grid',libraryQuery='',librarySearchOpen=false,readingTouched=false,selectionUI=null,pendingJump=null;
-try{if(localStorage.getItem('libra:shelf-view')==='list')libraryView='list';}catch{}
+let libraryView='grid',librarySort='recent',libraryCollection='',libraryQuery='',librarySearchOpen=false,readingTouched=false,selectionUI=null,pendingJump=null;
+try{if(localStorage.getItem('libra:shelf-view')==='list')libraryView='list';const sort=localStorage.getItem('libra:shelf-sort');if(['recent','title','author','progress'].includes(sort))librarySort=sort;}catch{}
 let cloud=null,cloudPoll=null,authListenerRegistered=false,settingsUpdatedAt=0,globalSettings={...defaults},pageNodes=[],libraryStatusFilter='';
 const accountState=createAccountState(storage),appearanceWriters=new Map();
 let localOwner=null,allBooks=[],appearanceTail=Promise.resolve();
@@ -55,41 +56,81 @@ const activeMarks=book=>(book.marks||[]).filter(m=>!m.deleted);
 
 const statuses={reading:'Читаю',planned:'Хочу прочитать',finished:'Прочитано'};
 const activeNotes=()=> (current?.progress?.annotations||[]).filter(x=>!x.deleted);let noteSelectTimer;
-async function saveBookMeta(book){const owner=(book.localStateOwner===undefined?localOwner:book.localStateOwner);book.progress={...(book.progress||{}),updatedAt:Date.now()};const data=book.progress;await localState(owner).setPreference('position:'+book.id,data);cloud?.queue('position:'+book.id,data,data.updatedAt,owner);}
+async function saveBookMeta(book){const owner=(book.localStateOwner===undefined?localOwner:book.localStateOwner);book.progress={...(book.progress||{}),updatedAt:Math.max(Date.now(),(book.progress?.updatedAt||0)+1)};const data=book.progress;await localState(owner).setPreference('position:'+book.id,data);cloud?.queue('position:'+book.id,data,data.updatedAt,owner);}
 function downloadText(name,body,mime='text/plain'){const url=URL.createObjectURL(new Blob([body],{type:mime})),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);}
 function fileToBase64(buffer){const bytes=new Uint8Array(buffer);let str='';for(let n=0;n<bytes.length;n+=8192)str+=String.fromCharCode(...bytes.subarray(n,n+8192));return btoa(str);}
 function base64ToFile(text){const binary=atob(text),bytes=new Uint8Array(binary.length);for(let n=0;n<binary.length;n++)bytes[n]=binary.charCodeAt(n);return bytes;}
-function exportBackup(){try{const data={format:'kniga-backup',version:2,settings:globalSettings,books:books.filter(b=>b.id!=='sample').map(b=>({name:b.fileName,file:fileToBase64(b.original),addedAt:b.addedAt,progress:b.progress||null}))};downloadText('kniga-backup.json',JSON.stringify(data),'application/json');message('Резервная копия создана.');}catch(e){message('Не удалось создать архив: '+e.message,true);}}
-async function restoreBackup(file){
- if(!file)return;
+async function exportBackup(){
  const owner=localOwner,state=localState(owner);
- const checkOwner=()=>{if(owner!==localOwner)throw Error('Учётная запись изменилась. Повторите восстановление.');};
  try{
-  if(file.size>130*1024*1024)throw Error('Архив слишком большой.');
-  const data=JSON.parse(await file.text());checkOwner();
-  if(data.format!=='kniga-backup'||data.version!==2||!Array.isArray(data.books)||data.books.length>200)throw Error('Неверный формат архива.');
-  let count=0;
+  const selected=books.filter(b=>b.id!=='sample');
+  if(selected.length>MAX_BACKUP_BOOKS)throw Error('В одном архиве поддерживается до 200 книг.');
+  const data={format:'kniga-backup',version:BACKUP_VERSION,settings:{...globalSettings},settingsUpdatedAt,books:[]};
+  for(const b of selected){
+   if(!b.original?.byteLength)throw Error('Не найден исходный файл книги «'+b.title+'». Архив не создан.');
+   const recovery=await state.getPreference('backup-recovery:'+b.id);if(owner!==localOwner)throw Error('Учётная запись изменилась.');
+   data.books.push({name:b.fileName,file:fileToBase64(b.original),addedAt:b.addedAt,sourceCoordinateHash:coordinateSignature(b.blocks),progress:b.progress?{...b.progress,marks:b.marks||b.progress.marks||[]}:null,appearance:b.appearanceSettings?{settings:b.appearanceSettings,updatedAt:b.appearanceUpdatedAt||0}:null,...(Array.isArray(recovery)&&recovery.length?{recovery}: {})});
+  }
+  const json=JSON.stringify(data);if(new Blob([json]).size>MAX_BACKUP_SIZE)throw Error('Архив превышает поддерживаемый размер 130 МБ.');
+  downloadText('libra-backup.json',json,'application/json');message('Резервная копия создана.');
+ }catch(e){if(owner===localOwner)message('Не удалось создать архив: '+e.message,true);}
+}
+async function restoreBackup(file){
+ if(!file)return;if(busy){message('Дождитесь окончания предыдущей операции.',true);const input=document.querySelector('#backup-file');if(input)input.value='';return;}
+ busy=true;const owner=localOwner,state=localState(owner);
+ const checkOwner=()=>{if(owner!==localOwner)throw Error('Учётная запись изменилась. Повторите восстановление.');};
+ const errors=[];let added=0,updated=0,recovered=0;
+ try{
+  if(file.size>MAX_BACKUP_SIZE)throw Error('Архив слишком большой.');
+  const data=validateBackup(JSON.parse(await file.text()));checkOwner();closeSheet();
   for(const item of data.books){
    checkOwner();
-   if(typeof item.name!=='string'||!/[.](fb2|zip|fbz|epub|txt)$/i.test(item.name)||typeof item.file!=='string')throw Error('Недопустимый файл книги.');
-   const bytes=base64ToFile(item.file);
-   if(!bytes.length||bytes.length>20*1024*1024)throw Error('Недопустимый размер книги.');
-   const id=sha256(bytes);if(books.some(b=>b.id===id))continue;
-   const parsed=await importBook(bytes,item.name);checkOwner();
-   const progress=item.progress&&typeof item.progress==='object'?item.progress:null;
-   const b={...parsed,id,cloudOwner:owner,localStateOwner:owner,original:bytes.buffer,fileName:item.name,addedAt:Number(item.addedAt)||Date.now(),marks:progress?.marks||[],progress};
-   rememberBookOwner(b);await shelfState.restore(b,owner);checkOwner();
-   if(progress){await state.setPreference('position:'+id,progress);checkOwner();}
-   books.push(b);allBooks=allBooks.filter(x=>x.id!==b.id);allBooks.push(b);count++;
+   try{
+    const bytes=base64ToFile(item.file);
+    if(!bytes.length||bytes.length>20*1024*1024)throw Error('Недопустимый размер книги.');
+    const id=sha256(bytes);let b=books.find(book=>book.id===id),isNew=!b;
+    if(isNew){
+     const parsed=await importBook(bytes,item.name);checkOwner();
+     b={...parsed,id,cloudOwner:owner,localStateOwner:owner,original:bytes.buffer,fileName:item.name,addedAt:Number(item.addedAt)||Date.now(),marks:[],progress:null};
+     rememberBookOwner(b);await shelfState.restore(b,owner);checkOwner();
+     books.push(b);allBooks=allBooks.filter(x=>x.id!==b.id);allBooks.push(b);added++;
+    }
+    const compatible=data.version===2||item.sourceCoordinateHash===coordinateSignature(b.blocks);
+    const merged=mergeBackupProgress(b.blocks,b.progress,item.progress,{compatible});
+    let changed=false;
+    if(merged.recovery||Array.isArray(item.recovery)&&item.recovery.length){
+     const key='backup-recovery:'+id,previous=await state.getPreference(key)||[];checkOwner();
+     const records=Array.isArray(item.recovery)?item.recovery.filter(row=>row&&typeof row==='object'&&row.progress):[];
+     if(merged.recovery)records.push({sourceCoordinateHash:item.sourceCoordinateHash||null,progress:item.progress});
+     const rows=Array.isArray(previous)?[...previous]:[];for(const record of records)if(!rows.some(row=>JSON.stringify(row)===JSON.stringify(record)))rows.push(record);
+     await state.setPreference(key,rows);checkOwner();recovered++;
+    }
+    if(merged.progress&&JSON.stringify(merged.progress)!==JSON.stringify(b.progress)){
+     await state.setPreference('position:'+id,merged.progress);checkOwner();
+     b.progress=merged.progress;b.marks=merged.progress.marks||[];changed=true;
+     if(merged.progress.updatedAt)cloud?.queue('position:'+id,merged.progress,merged.progress.updatedAt,owner);
+    }
+    const appearance=backupAppearance(item);
+    if(appearance&&(!b.appearanceSettings||appearance.updatedAt>Number(b.appearanceUpdatedAt||0))){
+     await state.setPreference(bookAppearanceKey(id),appearance);checkOwner();
+     b.appearanceSettings=appearance.settings;b.appearanceUpdatedAt=appearance.updatedAt;changed=true;
+     if(appearance.updatedAt)cloud?.queue(bookAppearanceKey(id),appearance.settings,appearance.updatedAt,owner);
+    }
+    if(!isNew&&changed)updated++;
+   }catch(error){checkOwner();errors.push({name:item.name,message:error.message||'Ошибка чтения файла'});}
   }
-  if(data.settings){
-   const saved=restoreSettings(data.settings),updatedAt=Date.now();
+  if(data.settings&&(!settingsUpdatedAt||Number(data.settingsUpdatedAt)>settingsUpdatedAt)){
+   const saved=restoreSettings(data.settings),updatedAt=Number(data.settingsUpdatedAt)||Date.now();
    await writeAppearance({settings:saved,updatedAt},owner);checkOwner();
    globalSettings=saved;settings={...saved};settingsUpdatedAt=updatedAt;
   }
-  checkOwner();await library();checkOwner();cloud?.sync();message('Книг восстановлено: '+count);
- }catch(e){if(owner===localOwner)message('Ошибка восстановления: '+e.message,true);}
- finally{if(owner===localOwner){const f=document.querySelector('#backup-file');if(f)f.value='';}}
+  checkOwner();await library();checkOwner();cloud?.sync();
+  const summary=`Добавлено книг: ${added}. Обновлено существующих: ${updated}.`;
+  if(errors.length||recovered||data.version===2){
+   openSheet('Результат восстановления',`<div class="prose"><p>${summary}</p>${recovered?`<p>Для ${recovered} книг не удалось безопасно перенести все координаты. Архивные закладки и заметки сохранены отдельно; их можно скачать в меню «О книге».</p>`:''}${data.version===2?'<p>Это архив старого формата. Координаты проверены по допустимым границам текста, но их соответствие исходной структуре подтвердить невозможно.</p>':''}${errors.length?`<h3>Не удалось восстановить: ${errors.length}</h3><ul>${errors.map(e=>`<li>${esc(e.name)}: ${esc(e.message)}</li>`).join('')}</ul>`:''}</div>`);
+  }else message(summary);
+ }catch(e){if(owner===localOwner){if(added||updated)await library();message('Ошибка восстановления: '+e.message,true);}}
+ finally{busy=false;if(owner===localOwner){const f=document.querySelector('#backup-file');if(f)f.value='';}}
 }
 
 const reduced=()=>!pageTurnMotion(settings,matchMedia('(prefers-reduced-motion: reduce)').matches).animate;
@@ -129,7 +170,7 @@ const cover=renderCover;
 async function library(){
  await readingFullscreen.leave();
  await persistPosition();dispose();current=null;scheduleCloudPoll();settings={...globalSettings};document.body.classList.remove('reading');theme();
- app.innerHTML=`<div class="library"><header class="library-top"><a class="brand" href="#" aria-label="Книга: библиотека">книга</a><div class="library-actions">${button('search','Поиск книг','toggle-library-search')}<button id="cloud-status" class="cloud-status" aria-label="Профиль и синхронизация">${icon('user')}<span>Облако</span></button></div></header><main><div class="library-heading"><h1>Библиотека</h1><button class="icon-button import-button" aria-label="Добавить книгу">${icon('plus')}</button></div><div class="status-tabs" role="group" aria-label="Фильтр книг"><button data-library-status="" aria-pressed="true">Все</button><button data-library-status="reading" aria-pressed="false">Читаю</button><button data-library-status="planned" aria-pressed="false">В планах</button><button data-library-status="finished" aria-pressed="false">Прочитано</button></div><label class="library-search" hidden>${icon('search')}<input id="library-search" type="search" placeholder="Название книги или автор" aria-label="Найти книгу в библиотеке"></label><section id="continue-slot" aria-label="Продолжить чтение"></section><div class="shelf-top"><h2>Мои книги</h2><div class="shelf-view">${button('grid','Показать сеткой','view-grid','aria-pressed="true"')}${button('list','Показать списком','view-list','aria-pressed="false"')}</div></div><div id="book-grid" class="book-grid"></div><div class="library-utilities"><button id="library-theme" class="icon-button" aria-label="Переключить тему">${icon('moon')}</button><button id="library-tools" class="text-button">Управление библиотекой</button></div></main><nav class="library-nav" aria-label="Основная навигация"><button id="nav-library" aria-current="page">${icon('book')}<span>Библиотека</span></button><button id="nav-bookmarks">${icon('bookmark')}<span>Закладки</span></button></nav></div>${fileInput()}<input id="backup-file" type="file" accept=".json,application/json" hidden>`;
+ app.innerHTML=`<div class="library"><header class="library-top"><a class="brand" href="#" aria-label="Книга: библиотека">книга</a><div class="library-actions">${button('search','Поиск книг','toggle-library-search')}<button id="cloud-status" class="cloud-status" aria-label="Профиль и синхронизация">${icon('user')}<span>Облако</span></button></div></header><main><div class="library-heading"><h1>Библиотека</h1><button class="icon-button import-button" aria-label="Добавить книгу">${icon('plus')}</button></div><div class="status-tabs" role="group" aria-label="Фильтр книг"><button data-library-status="" aria-pressed="true">Все</button><button data-library-status="reading" aria-pressed="false">Читаю</button><button data-library-status="planned" aria-pressed="false">В планах</button><button data-library-status="finished" aria-pressed="false">Прочитано</button></div><label class="library-search" hidden>${icon('search')}<input id="library-search" type="search" placeholder="Название книги или автор" aria-label="Найти книгу в библиотеке"></label><section id="continue-slot" aria-label="Продолжить чтение"></section><div class="shelf-top"><h2>Мои книги</h2><div class="shelf-view">${button('grid','Показать сеткой','view-grid','aria-pressed="true"')}${button('list','Показать списком','view-list','aria-pressed="false"')}${button('sort','Сортировка и коллекции','shelf-options')}</div></div><div id="shelf-filter-slot" hidden></div><div id="book-grid" class="book-grid"></div><div class="library-utilities"><button id="library-theme" class="icon-button" aria-label="Переключить тему">${icon('moon')}</button><button id="library-tools" class="text-button">Управление библиотекой</button></div></main><nav class="library-nav" aria-label="Основная навигация"><button id="nav-library" aria-current="page">${icon('book')}<span>Библиотека</span></button><button id="nav-bookmarks">${icon('bookmark')}<span>Закладки</span></button></nav></div>${fileInput()}<input id="backup-file" type="file" accept=".json,application/json" hidden>`;
  const search=document.querySelector('#library-search'),searchToggle=document.querySelector('#toggle-library-search'),searchBox=document.querySelector('.library-search');
  function syncSearch(){searchBox.hidden=!librarySearchOpen;search.value=libraryQuery;searchToggle.setAttribute('aria-expanded',String(librarySearchOpen));searchToggle.setAttribute('aria-controls','library-search');}
  syncSearch();
@@ -138,9 +179,9 @@ async function library(){
  for(const view of ['grid','list'])document.querySelector('#view-'+view).onclick=()=>{libraryView=view;try{localStorage.setItem('libra:shelf-view',view);}catch{}renderGrid(libraryQuery);};
  function syncStatus(){document.querySelectorAll('[data-library-status]').forEach(x=>x.setAttribute('aria-pressed',String(x.dataset.libraryStatus===libraryStatusFilter)));}
  syncStatus();
- document.querySelector('#nav-library').onclick=()=>{libraryStatusFilter='';libraryQuery='';librarySearchOpen=false;syncSearch();syncStatus();renderGrid('');window.scrollTo({top:0,behavior:'smooth'});};
+ document.querySelector('#nav-library').onclick=()=>{libraryStatusFilter='';libraryCollection='';libraryQuery='';librarySearchOpen=false;syncSearch();syncStatus();renderGrid('');window.scrollTo({top:0,behavior:'smooth'});};
  document.querySelectorAll('[data-library-status]').forEach(tab=>tab.onclick=()=>{libraryStatusFilter=tab.dataset.libraryStatus;syncStatus();renderGrid(libraryQuery);});
- document.querySelector('#nav-bookmarks').onclick=showLibraryBookmarks;
+ document.querySelector('#nav-bookmarks').onclick=showLibraryBookmarks;document.querySelector('#shelf-options').onclick=showShelfOptions;
  document.querySelector('#library-tools').onclick=()=>{openSheet('Библиотека',`<div class="library-backups"><button id="export-backup" class="chapter-row">Скачать резервную копию</button><button id="restore-backup" class="chapter-row">Восстановить из копии</button><button id="about" class="chapter-row">О приложении</button></div>`);document.querySelector('#export-backup').onclick=exportBackup;document.querySelector('#restore-backup').onclick=()=>document.querySelector('#backup-file').click();document.querySelector('#about').onclick=showAbout;};
  document.querySelector('#library-theme').onclick=()=>{settings.theme=['night','oled'].includes(document.documentElement.dataset.theme)?'paper':'night';theme();saveSettings();};theme();
  document.querySelector('#cloud-status').onclick=showCloud;updateCloudStatus();
@@ -155,7 +196,7 @@ function showAbout(){openSheet('О читалке',`<div class="prose"><p>Чит
 function renderContinue(){
  const slot=document.querySelector('#continue-slot');if(!slot)return;
  const last=[...books].filter(b=>b.progress?.updatedAt&&b.progress?.anchor&&(!b.progress.status||b.progress.status==='reading')).sort((a,b)=>b.progress.updatedAt-a.progress.updatedAt)[0];
- const visible=last&&!libraryQuery.trim()&&(!libraryStatusFilter||libraryStatusFilter==='reading');
+ const visible=last&&!libraryCollection&&!libraryQuery.trim()&&(!libraryStatusFilter||libraryStatusFilter==='reading');
  slot.hidden=!visible;
  if(!visible){slot.replaceChildren();return;}
  const percent=progressFor(last);
@@ -164,10 +205,23 @@ function renderContinue(){
 }
 function renderGrid(query){
  renderContinue();
- query=query.trim();const filter=libraryStatusFilter,sort='recent',collection='';const found=books.filter(b=>(b.title+' '+b.author+' '+(b.progress?.collection||'')).toLocaleLowerCase('ru').includes(query.toLocaleLowerCase('ru'))&&(!filter||(b.progress?.status||'reading')===filter)&&(!collection||b.progress?.collection===collection));found.sort((a,b)=>sort==='title'?a.title.localeCompare(b.title,'ru'):sort==='author'?a.author.localeCompare(b.author,'ru'):sort==='progress'?progressFor(b)-progressFor(a):(b.progress?.updatedAt||b.addedAt||0)-(a.progress?.updatedAt||a.addedAt||0));
+ const filterSlot=document.querySelector('#shelf-filter-slot'),optionButton=document.querySelector('#shelf-options');
+ if(filterSlot){
+  filterSlot.hidden=!libraryCollection;filterSlot.innerHTML=libraryCollection?`<button id="clear-collection" class="collection-chip"><span>${esc(libraryCollection)}</span>${icon('close')}</button>`:'';
+  filterSlot.querySelector('#clear-collection')?.addEventListener('click',()=>{libraryCollection='';renderGrid(libraryQuery);});
+ }
+ optionButton?.setAttribute('aria-label',libraryCollection?'Сортировка и коллекции. Фильтр: '+libraryCollection:'Сортировка и коллекции');
+ optionButton?.classList.toggle('filter-active',Boolean(libraryCollection)||librarySort!=='recent');
+ query=query.trim();const filter=libraryStatusFilter,sort=librarySort,collection=libraryCollection;const found=books.filter(b=>(b.title+' '+b.author+' '+(b.progress?.collection||'')).toLocaleLowerCase('ru').includes(query.toLocaleLowerCase('ru'))&&(!filter||(b.progress?.status||'reading')===filter)&&(!collection||b.progress?.collection===collection));found.sort((a,b)=>sort==='title'?a.title.localeCompare(b.title,'ru'):sort==='author'?a.author.localeCompare(b.author,'ru'):sort==='progress'?progressFor(b)-progressFor(a):(b.progress?.updatedAt||b.addedAt||0)-(a.progress?.updatedAt||a.addedAt||0));
  const grid=document.querySelector('#book-grid');grid.classList.toggle('list-view',libraryView==='list');for(const view of ['grid','list'])document.querySelector('#view-'+view)?.setAttribute('aria-pressed',String(libraryView===view));
  grid.innerHTML=found.length?found.map(b=>`<article class="book-card"><button class="book-open" data-book="${b.id}" aria-label="Открыть книгу ${esc(b.title)}">${cover(b)}</button><div class="book-meta"><div><h3>${esc(b.title)}</h3><p>${esc(b.author)}</p><span>${b.id==='sample'?'Фрагмент':esc(statuses[b.progress?.status]||'Читаю')} · ${progressFor(b)}%${b.progress?.collection?' · '+esc(b.progress.collection):''}</span></div><button class="icon-button book-more" data-info="${b.id}" aria-label="О книге ${esc(b.title)}">${icon('more')}</button></div></article>`).join(''):(query?'<div class="empty"><h3>Книги не найдены</h3><p>Попробуйте другое название или автора.</p></div>':'<div class="empty"><h3>Здесь пока нет книг</h3><p>Книги с подходящим статусом появятся в этом разделе.</p></div>');
  document.querySelectorAll('[data-book]').forEach(x=>x.onclick=()=>openBook(x.dataset.book));document.querySelectorAll('[data-info]').forEach(x=>x.onclick=()=>bookInfo(books.find(b=>b.id===x.dataset.info)));
+}
+function showShelfOptions(){
+ const collections=[...new Set(books.map(b=>b.progress?.collection).filter(value=>typeof value==='string'&&value))].sort((a,b)=>a.localeCompare(b,'ru'));
+ openSheet('Вид библиотеки',`<div class="prose"><label class="select-setting"><span>Сортировка</span><select id="library-sort"><option value="recent">Недавние</option><option value="title">По названию</option><option value="author">По автору</option><option value="progress">По прогрессу</option></select></label><label class="select-setting"><span>Коллекция</span><select id="library-collection"><option value="">Все коллекции</option>${collections.map(value=>`<option value="${esc(value)}">${esc(value)}</option>`).join('')}</select></label><button id="shelf-apply" class="button primary">Применить</button></div>`);
+ const sort=document.querySelector('#library-sort'),collection=document.querySelector('#library-collection');sort.value=librarySort;collection.value=libraryCollection;
+ document.querySelector('#shelf-apply').onclick=()=>{librarySort=sort.value;libraryCollection=collection.value;try{localStorage.setItem('libra:shelf-sort',librarySort);}catch{}closeSheet();renderGrid(libraryQuery);};
 }
 function showLibraryBookmarks(){
  const entries=books.flatMap(book=>activeMarks(book).map(mark=>({book,mark})));
@@ -175,7 +229,7 @@ function showLibraryBookmarks(){
  document.querySelectorAll('[data-library-mark]').forEach(el=>el.onclick=async()=>{const {book,mark}=entries[Number(el.dataset.libraryMark)];closeSheet();await openBook(book.id);jump(mark.anchor);});
 }
 async function handleFiles(files){
- if(busy)return;busy=true;const owner=localOwner;
+ if(busy){message('Дождитесь окончания предыдущей операции.',true);const input=document.querySelector('#file-input');if(input)input.value='';return;}busy=true;const owner=localOwner;
  const input=document.querySelector('#file-input');
  for(const file of Array.from(files||[])){
   try{message(`Открываем «${file.name}»…`);const original=await file.arrayBuffer();const parsed=await importBook(original,file.name);
@@ -219,7 +273,14 @@ async function showOriginalBook(book,trigger){
 function bookInfo(b){
  openSheet('О книге',`<div class="prose"><h3>${esc(b.title)}</h3><p>${esc(b.author)}</p><dl><dt>Формат</dt><dd>${b.format}</dd><dt>Объём текста</dt><dd>${b.chars.toLocaleString('ru-RU')} знаков</dd><dt>Разделов в оглавлении</dt><dd>${b.chapters.length}</dd></dl>${b.sourceIntegrity==='different'?'<div class="source-integrity-warning"><strong>Текст старого импорта отличается от исходного файла.</strong><p>Оригинал сохранён. Закладки и позиция чтения не изменены.</p><button id="source-audit-read" class="button secondary">Открыть полный исходный текст</button></div>':''}${b.warnings.length?'<h3>Замечания при импорте</h3>'+b.warnings.map(w=>`<p>${esc(w)}</p>`).join(''):''}<label class="select-setting"><span>Статус</span><select id="book-status"><option value="reading">Читаю</option><option value="planned">В планах</option><option value="finished">Прочитано</option></select></label><label class="select-setting"><span>Коллекция</span><input id="book-collection" maxlength="48" placeholder="Например, История" value="${esc(b.progress?.collection||'')}"></label><div class="book-cover-preview">${cover(b)}</div><label class="button secondary cover-upload">Выбрать обложку<input id="cover-file" type="file" accept="image/jpeg,image/png,image/webp" hidden></label>${b.progress?.coverImage?'<button id="reset-cover" class="text-button">Вернуть исходную обложку</button>':''}<p class="muted">Настройки оформления не изменяют исходный файл.</p><button id="download-original" class="button secondary">${icon('download')} Скачать исходный файл</button><button id="remove-book" class="text-button danger">Убрать с полки</button></div>`);
  const readOriginal=document.querySelector('#source-audit-read');if(readOriginal)readOriginal.onclick=()=>showOriginalBook(b,readOriginal);
- document.querySelector('#download-original').onclick=()=>downloadBook(b);const state=document.querySelector('#book-status');state.value=b.progress?.status||'reading';const refreshMeta=async patch=>{
+ const originalButton=document.querySelector('#download-original'),owner=localOwner;
+ originalButton.onclick=()=>downloadBook(b);
+ localState(owner).getPreference('backup-recovery:'+b.id).then(records=>{
+  if(owner!==localOwner||!originalButton.isConnected||!document.querySelector('#sheet[open]')||!Array.isArray(records)||!records.length)return;
+  const wrapper=document.createElement('div');wrapper.className='source-integrity-warning';wrapper.innerHTML='<strong>Неперенесённые данные резервной копии</strong><p>Координаты отличаются от текущего текста. Данные не потеряны и не заменяют ваши действующие закладки.</p><button class="button secondary">Скачать данные для восстановления</button>';
+  wrapper.querySelector('button').onclick=()=>downloadText('libra-reading-recovery.json',JSON.stringify({book:b.title,records}),'application/json');originalButton.before(wrapper);
+ }).catch(()=>{});
+const state=document.querySelector('#book-status');state.value=b.progress?.status||'reading';const refreshMeta=async patch=>{
   const previous=b.progress,owner=localOwner;b.progress={...(b.progress||{}),...patch};
   try{await saveBookMeta(b);if(owner===localOwner&&document.querySelector('#book-grid')){renderGrid(libraryQuery);if(sheetReturn?.dataset.info===b.id&&!sheetReturn.isConnected)sheetReturn=[...document.querySelectorAll('[data-info]')].find(el=>el.dataset.info===b.id)||document.querySelector('[data-library-status][aria-pressed=true]');}}
   catch(error){b.progress=previous;if(owner===localOwner){state.value=previous?.status||'reading';const collection=document.querySelector('#book-collection');if(collection)collection.value=previous?.collection||'';message('Не удалось сохранить данные книги. '+error.message,true);}}
@@ -228,12 +289,12 @@ function bookInfo(b){
  document.querySelector('#cover-file').onchange=async event=>{
   const file=event.target.files?.[0];if(!file)return;
   const input=event.target;input.disabled=true;const previous=b.progress;
-  try{const coverImage=await prepareCoverImage(file);b.progress={anchor:{block:0,offset:0},...(b.progress||{}),coverImage};await saveBookMeta(b);await library();bookInfo(b);message('Обложка сохранена.');}
+  try{const coverImage=await prepareCoverImage(file);b.progress={...(b.progress||{}),coverImage};await saveBookMeta(b);await library();bookInfo(b);message('Обложка сохранена.');}
   catch(error){b.progress=previous;message('Не удалось сохранить обложку: '+error.message,true);}
   finally{input.disabled=false;input.value='';}
  };
  const resetCover=document.querySelector('#reset-cover');
- if(resetCover)resetCover.onclick=async()=>{const previous=b.progress;resetCover.disabled=true;try{b.progress={anchor:{block:0,offset:0},...(b.progress||{}),coverImage:null};await saveBookMeta(b);await library();bookInfo(b);}catch(error){b.progress=previous;resetCover.disabled=false;message(error.message,true);}};
+ if(resetCover)resetCover.onclick=async()=>{const previous=b.progress;resetCover.disabled=true;try{b.progress={...(b.progress||{}),coverImage:null};await saveBookMeta(b);await library();bookInfo(b);}catch(error){b.progress=previous;resetCover.disabled=false;message(error.message,true);}};
  document.querySelector('#remove-book').onclick=async()=>{
   closeSheet();openSheet('Убрать книгу с полки?',`<div class="prose"><p>«${esc(b.title)}» исчезнет с этого устройства. Облачная копия останется, но синхронизация не вернёт книгу на это устройство. Чтобы вернуть её, добавьте файл снова.</p><div class="action-row"><button class="button secondary" id="keep-book">Оставить</button><button class="button primary" id="confirm-remove">Убрать с полки</button></div></div>`);
   document.querySelector('#keep-book').onclick=closeSheet;document.querySelector('#confirm-remove').onclick=async()=>{try{const owner=localOwner;await shelfState.hide(b.id,owner,()=>{books=books.filter(x=>x.id!==b.id);});await paginationCache.remove(b.id);closeSheet();await library();}catch(e){message(e.message,true);}};
@@ -329,7 +390,7 @@ async function openBook(id){
 // The old page is no longer readable as a page once its viewport changes.
 // Keep the source and anchor, but do not paint a partially clipped old layout.
 function holdLayout(){
- abort?.abort();
+ abort?.abort();clearQuoteActions();
  const stage=document.querySelector('#book-stage');if(!stage)return;
  stage.dataset.layoutState='pending';stage.setAttribute('aria-busy','true');updateContentsPositions();
  let loader=document.querySelector('#page-loading');
@@ -454,7 +515,7 @@ function updateProgress(){
   const progress=document.querySelector('#reading-progress');progress.max=length;progress.value=position;
   progress.style.setProperty('--reader-progress',`${position/Math.max(1,length)*100}%`);progress.setAttribute('aria-valuetext',`${scrollPercent}% книги`);progress.setAttribute('aria-label','Перейти к месту в тексте');
   const marked=activeMarks(current).some(m=>compareAnchors(m.anchor,anchor)===0),bookmark=document.querySelector('#toggle-bookmark');
-  bookmark.classList.toggle('marked',marked);bookmark.setAttribute('aria-pressed',String(marked));
+  bookmark.classList.toggle('marked',marked);bookmark.setAttribute('aria-pressed',String(marked));bookmark.setAttribute('aria-label',marked?'Снять закладку':'Поставить закладку');bookmark.title=marked?'Снять закладку':'Поставить закладку';
   return;
  }
  document.querySelector('#reader-chapter-remaining').textContent=chapterReadingStatus(pages,pageIndex,current.chapters)?.label||`До конца книги · ${pages.length-pageIndex} стр.`;
@@ -467,14 +528,14 @@ function updateProgress(){
  progress.setAttribute('aria-valuetext',`Страница ${pageIndex+1} из ${pages.length}`);progress.setAttribute('aria-label','Перейти на страницу');
 
  const marked=activeMarks(current).some(m=>pageForAnchor(pages,m.anchor)===pageIndex);
- document.querySelector('#toggle-bookmark').classList.toggle('marked',marked);document.querySelector('#toggle-bookmark').setAttribute('aria-pressed',String(marked));
+ const bookmark=document.querySelector('#toggle-bookmark');bookmark.classList.toggle('marked',marked);bookmark.setAttribute('aria-pressed',String(marked));bookmark.setAttribute('aria-label',marked?'Снять закладку':'Поставить закладку');bookmark.title=marked?'Снять закладку':'Поставить закладку';
  // Only the active page is exposed to assistive technology; physical page layers stay visual.
  document.querySelectorAll('#book-stage .book-page').forEach((el,i)=>el.setAttribute('aria-hidden',String(i!==pageIndex)));
 }
 function turn(dir){if(selectionUI?.active)return;if(scrollReader){scrollReader.turn(dir);return;}if(!flip||!pages.length)return;const next=flip.getCurrentPageIndex()+dir;if(next<0||next>=pages.length||!flip.isReady())return;goPage(next);}
 function goPage(index){clearQuoteActions();if(scrollReader&&pages.length&&document.querySelector('#book-stage')?.dataset.layoutState==='ready'){pageIndex=Math.max(0,Math.min(pages.length-1,index));anchor={...pages[pageIndex].start};scrollReader.scrollToAnchor(anchor);updateProgress();scheduleSave();return;}if(!flip||!pages.length||document.querySelector('#book-stage')?.dataset.layoutState!=='ready')return;pageIndex=Math.max(0,Math.min(pages.length-1,index));hydrateAround(pageIndex);flip.turnToPage(pageIndex);anchor={...pages[pageIndex].start};current.progress={...current.progress,updatedAt:Date.now()};updateProgress();scheduleSave();requestAnimationFrame(verifyVisiblePage);}
 function jump(target){
- closeSheet();if(!current)return;
+ closeSheet();if(!current||!target||!Number.isInteger(target.block)||!Number.isInteger(target.offset))return;
  // Search snippets must not be persisted in an anchor or synced as metadata.
  target={block:target.block,offset:target.offset};
  if(scrollReader&&document.querySelector('#book-stage')?.dataset.layoutState==='ready'){
@@ -579,7 +640,7 @@ function showSettings(){
 
 /** Inject highlights into original text nodes without changing text length or character anchors. */
 function renderNotesOnPage(page){
- const annotations=activeNotes();if(!annotations.length)return;
+ const annotations=activeNotes().filter(note=>validSourceAnchor(current.blocks,note.start)&&validSourceAnchor(current.blocks,note.end));if(!annotations.length)return;
  for(const paragraph of page.querySelectorAll('.paragraph[data-block]')){
   const block=Number(paragraph.dataset.block),startAt=Number(paragraph.dataset.from||0);
   const matches=annotations.filter(a=>a.start.block<=block&&a.end.block>=block);
@@ -621,13 +682,13 @@ function selectionAnchor(selectedRange){
   return {block:Number(paragraph.dataset.block),offset:Number(paragraph.dataset.from||0)+prefix.toString().length};
  };
  const start=sourcePoint(range.startContainer,range.startOffset),end=sourcePoint(range.endContainer,range.endOffset);
- if(!start||!end||end.block<start.block||(end.block===start.block&&end.offset<=start.offset))return null;
+ if(!start||!end||!current||!validSourceAnchor(current.blocks,start)||!validSourceAnchor(current.blocks,end)||end.block<start.block||(end.block===start.block&&end.offset<=start.offset))return null;
  return {start,end,text:range.toString()};
 }
 function clearQuoteActions(){selectionUI?.clear();document.querySelector('#quote-actions')?.remove();document.querySelector('#quote-selection')?.remove();}
 function offerQuoteActions(selectedRange){
  if(!current||document.querySelector('dialog[open]'))return;
- const quote=selectionAnchor(selectedRange);if(!quote)return;
+ const quote=selectionAnchor(selectedRange),book=current,owner=localOwner;if(!quote)return;
  document.querySelector('#quote-actions')?.remove();
  const range=selectedRange||(window.getSelection().rangeCount?window.getSelection().getRangeAt(0).cloneRange():null);
  const tools=document.createElement('div');tools.id='quote-actions';tools.className='quote-actions';
@@ -639,7 +700,7 @@ function offerQuoteActions(selectedRange){
  const y=bounds&&bounds.top-size.height-12>=top+8?bounds.top-size.height-12:Math.min(top+height-size.height-8,(bounds?.bottom||top)+12);
  tools.style.left=`${Math.max(left+8,Math.min(x-size.width/2,left+width-size.width-8))}px`;tools.style.top=`${Math.max(top+8,y)}px`;
  tools.addEventListener('pointerdown',e=>e.preventDefault());
- const save=note=>{const value={...quote,id:crypto.randomUUID(),note,color:'gold',changedAt:Date.now(),deleted:false};
+ const save=note=>{if(current!==book||localOwner!==owner)return;const value={...quote,id:crypto.randomUUID(),note,color:'gold',changedAt:Date.now(),deleted:false};
   current.progress={...(current.progress||{}),annotations:mergeAnnotations(current.progress?.annotations||[],[value])};
   clearQuoteActions();window.getSelection()?.removeAllRanges();refreshNotesOnPage();scheduleSave();message('Цитата сохранена.');
  };
@@ -674,7 +735,7 @@ function scheduleCloudPoll(){
  if(!cloud?.user||cloud.error||document.visibilityState!=='visible'||navigator.onLine===false)return;
  cloudPoll=setTimeout(async()=>{cloudPoll=null;await cloud.sync();scheduleCloudPoll();},current?120000:60000);
 }
-function updateCloudStatus(){const el=document.querySelector('#cloud-status');if(el){const label=cloud?.user?(cloud.running?'Синхронизация':cloud.status==='Синхронизировано'?'Сохранено':cloud.error?'Ошибка облака':'Проверить облако'):'Облако';el.innerHTML=icon('user')+'<span>'+label+'</span>';el.setAttribute('aria-label','Профиль: '+label);el.dataset.state=cloud?.user&&cloud.status==='Синхронизировано'?'saved':'idle';el.title=cloud?.status||'Облачная синхронизация';}}
+function updateCloudStatus(){const el=document.querySelector('#cloud-status');if(el){const label=cloud?.user?(cloud.running?'Синхронизация':cloud.status==='Синхронизировано'?'Сохранено':cloud.oversized?'Не всё отправлено':cloud.error?'Ошибка облака':'Проверить облако'):'Облако';el.innerHTML=icon('user')+'<span>'+label+'</span>';el.setAttribute('aria-label','Профиль: '+label);el.dataset.state=cloud?.user&&cloud.status==='Синхронизировано'?'saved':'idle';el.title=cloud?.status||'Облачная синхронизация';}}
 function showCloud(){
 
 
@@ -694,7 +755,7 @@ function showCloud(){
   form.onsubmit=e=>{e.preventDefault();authenticate(false);};document.querySelector('#cloud-signup').onclick=()=>authenticate(true);return;
  }
  const signed=!!cloud?.user;
- const remotePositions=cloud?.remote.filter(r=>r.key.startsWith('position:')&&r.deviceId!==cloud.deviceId)||[];
+ const remotePositions=cloud?.remote.filter(r=>r.key.startsWith('position:')&&r.deviceId!==cloud.deviceId&&r.payload?.anchor&&books.some(b=>'position:'+b.id===r.key&&validSourceAnchor(b.blocks,r.payload.anchor)))||[];
  const pendingCount=Object.keys(cloud?.pending||{}).length;
  const lastSuccess=cloud?.lastSuccessfulAt?new Date(cloud.lastSuccessfulAt).toLocaleString('ru-RU',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'пока нет';
  const cloudDetails=signed?`Книг в облаке: ${cloud.remoteBooksCount||0} · Ожидают отправки: ${pendingCount} · Последняя успешная синхронизация: ${lastSuccess}`:'';
@@ -744,7 +805,7 @@ async function init(){
     },0);
    });
   }
-  cloud=new CloudSync({onSettled:()=>{queueLocalState();if(!cloudPoll&&!cloud?.error)scheduleCloudPoll();},accountChanged:async(next,previous)=>{clearTimeout(saveTimer);await appearanceTail.catch(()=>{});await persistPosition();dispose();current=null;closeSheet();libraryQuery='';librarySearchOpen=false;libraryStatusFilter='';if(!previous)await accountState.adoptGuest(next);await loadAccountState(next);await library();},allBooks:()=>allBooks,canSync:()=>document.visibilityState==='visible'&&navigator.onLine!==false,books:()=>books,addBook:b=>{b.localStateOwner=localOwner;books.push(b);allBooks=allBooks.filter(x=>x.id!==b.id);allBooks.push(b);},status:updateCloudStatus,libraryChanged:()=>{if(!current)library();},
+  cloud=new CloudSync({onSettled:()=>{queueLocalState();if(!cloudPoll&&!cloud?.error)scheduleCloudPoll();},accountChanged:async(next,previous)=>{clearTimeout(saveTimer);await appearanceTail.catch(()=>{});await persistPosition();dispose();current=null;closeSheet();libraryQuery='';librarySearchOpen=false;libraryStatusFilter='';libraryCollection='';if(!previous)await accountState.adoptGuest(next);await loadAccountState(next);await library();},allBooks:()=>allBooks,canSync:()=>document.visibilityState==='visible'&&navigator.onLine!==false,books:()=>books,addBook:b=>{b.localStateOwner=localOwner;books.push(b);allBooks=allBooks.filter(x=>x.id!==b.id);allBooks.push(b);},status:updateCloudStatus,libraryChanged:()=>{if(!current)library();},
    localAppearance:b=>b.appearanceSettings?{settings:b.appearanceSettings,updatedAt:b.appearanceUpdatedAt||0}:null,
    remoteAppearance:async(b,record,hasPending)=>{
     if(!preferRemoteAppearance(b.appearanceUpdatedAt,record.clientUpdatedAt,hasPending))return;
@@ -759,7 +820,34 @@ async function init(){
     await localState().setPreference('settings',globalSettings);await localState().setPreference('settings-updatedAt',settingsUpdatedAt);
     const effective=resolveReadingAppearance({settings:globalSettings,updatedAt:settingsUpdatedAt},current?{settings:current.appearanceSettings,updatedAt:current.appearanceUpdatedAt||0}:null);
     applyLiveAppearance(effective.settings);
-   },remotePosition:async(book,record,marks,annotations)=>{const previous=JSON.stringify(book.progress);book.marks=marks;const p=record.payload;if(!p?.anchor||!Number.isInteger(p.anchor.block)||p.anchor.block<0||p.anchor.block>=book.blocks.length||!Number.isInteger(p.anchor.offset)||p.anchor.offset<0||p.anchor.offset>book.blocks[p.anchor.block].text.length)return;const restoreOpen=current?.id===book.id&&!readingTouched&&record.clientUpdatedAt>(book.progress?.updatedAt||0);if(record.clientUpdatedAt>(book.progress?.updatedAt||0)&&(current?.id!==book.id||restoreOpen)){book.progress={...p,marks,annotations,updatedAt:record.clientUpdatedAt};if(restoreOpen&&!readingTouched&&current?.id===book.id){anchor={...p.anchor};await layout();}}const stored={...(book.progress||{anchor:{block:0,offset:0},updatedAt:0}),marks,annotations};book.progress=stored;const changed=previous!==JSON.stringify(stored);if(changed){await localState((book.localStateOwner===undefined?localOwner:book.localStateOwner)).setPreference('position:'+book.id,stored);if(current?.id===book.id)updateProgress();}return changed;}});
+   },remotePosition:async(book,record,marks,annotations)=>{
+    const prior=book.progress||{},previous=JSON.stringify(book.progress),previousNotes=JSON.stringify(prior.annotations||[]),p=record.payload;
+    if(!p||typeof p!=='object')return false;
+    const valid=validSourceAnchor(book.blocks,p.anchor),newer=record.clientUpdatedAt>(prior.updatedAt||0),open=current===book,restoreOpen=open&&!readingTouched&&newer;
+    const validMarks=(marks||[]).filter(m=>validSourceAnchor(book.blocks,m?.anchor));
+    const validNotes=(annotations||[]).filter(n=>validSourceAnchor(book.blocks,n?.start)&&validSourceAnchor(book.blocks,n?.end)&&compareAnchors(n.start,n.end)<0);
+    // Keep local data; invalid remote anchors must never move the visible page.
+    const mergedMarks=mergeMarks(book.marks||[],validMarks),mergedNotes=mergeAnnotations(prior.annotations||[],validNotes);
+    let next={...prior};
+    if(newer&&(!open||restoreOpen)){
+     if(valid)next={...prior,...p,anchor:{block:p.anchor.block,offset:p.anchor.offset},updatedAt:record.clientUpdatedAt};
+     else if(!p.anchor){
+      // A status or collection may be edited before a book was ever opened.
+      const fields={};if(['reading','planned','finished'].includes(p.status))fields.status=p.status;
+      if(typeof p.collection==='string')fields.collection=p.collection.slice(0,48);
+      if(p.coverImage===null||typeof p.coverImage==='string')fields.coverImage=p.coverImage;
+      if(Object.keys(fields).length)next={...prior,...fields,updatedAt:record.clientUpdatedAt};
+     }
+    }
+    const stored={...next,marks:mergedMarks,annotations:mergedNotes};book.marks=mergedMarks;book.progress=stored;
+    const changed=previous!==JSON.stringify(stored);
+    if(changed){
+     await localState((book.localStateOwner===undefined?localOwner:book.localStateOwner)).setPreference('position:'+book.id,stored);
+     if(restoreOpen&&valid&&current===book&&!readingTouched){anchor={...stored.anchor};await layout();}
+     else if(current===book){if(previousNotes!==JSON.stringify(mergedNotes))refreshNotesOnPage();updateProgress();}
+    }
+    return changed;
+   }});
   await cloud.init();
   queueLocalState();
   scheduleCloudPoll();

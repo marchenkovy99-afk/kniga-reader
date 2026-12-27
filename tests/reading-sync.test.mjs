@@ -3,6 +3,10 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 import {createAccountState} from '../reader/src/account-state.js';
+import {validSourceAnchor} from '../reader/src/backup.js';
+import {mergeMarks} from '../reader/src/sync-model.js';
+import {mergeAnnotations} from '../reader/src/reading-features.js';
+import {compareAnchors} from '../reader/src/anchors.js';
 
 const reader=readFileSync(new URL('../reader/src/main.js',import.meta.url),'utf8');
 function harness({progress={anchor:{block:0,offset:0},updatedAt:100},touched=false}={}){
@@ -10,7 +14,7 @@ function harness({progress={anchor:{block:0,offset:0},updatedAt:100},touched=fal
  const book={id:'test',blocks:Array.from({length:3},()=>({text:'example text'})),progress,marks:[]};
  const store={getPreference:async()=>undefined,setPreference:async(k,v)=>saved.push([k,structuredClone(v)])};
  const accounts=createAccountState(store);
- const context={localOwner:'account-a',localState:owner=>accounts.forOwner(owner||'account-a'),current:book,anchor:{...progress.anchor},readingTouched:touched,
+ const context={validSourceAnchor,mergeMarks,mergeAnnotations,compareAnchors,refreshNotesOnPage(){context.refreshes++;},refreshes:0,localOwner:'account-a',localState:owner=>accounts.forOwner(owner||'account-a'),current:book,anchor:{...progress.anchor},readingTouched:touched,
   storage:store,cloud:{queue:(...args)=>queued.push(args)},
   setTimeout:fn=>{timers.push(fn);return timers.length;},clearTimeout:()=>{},
   updateProgress:()=>{},layout:async()=>{context.layouts++;},layouts:0,message:()=>{},saveTimer:null};
@@ -50,4 +54,17 @@ test('a genuine user change gets a new timestamp and is sent to the cloud',async
  assert.equal(h.context.readingTouched,true);
  assert.deepEqual({...h.book.progress.anchor},{block:1,offset:2});
  assert.equal(h.queued.length,1);
+});
+
+test('metadata-only cloud records are not mistaken for invalid page jumps',async()=>{
+ const h=harness();await h.context.receive(h.book,{payload:{status:'finished',collection:'История'},clientUpdatedAt:200},[],[]);
+ assert.equal(h.book.progress.status,'finished');assert.equal(h.book.progress.collection,'История');
+ assert.deepEqual({...h.context.anchor},{block:0,offset:0});assert.equal(h.context.layouts,0);
+});
+test('remote quote changes refresh highlights on an already open page',async()=>{
+ const h=harness({touched:true});
+ const note={id:'remote-note',start:{block:0,offset:0},end:{block:0,offset:7},text:'example',note:'',changedAt:200};
+ await h.context.receive(h.book,{payload:{anchor:{block:2,offset:4}},clientUpdatedAt:200},[],[note]);
+ assert.equal(h.context.refreshes,1);assert.equal(h.book.progress.annotations[0].id,'remote-note');
+ assert.deepEqual({...h.context.anchor},{block:0,offset:0});
 });

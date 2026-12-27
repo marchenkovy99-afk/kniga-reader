@@ -6,9 +6,13 @@ import {sha256} from 'js-sha256';
 import {supabaseTransport} from './supabase-client.js';
 import {shelfState} from './shelf-state.js';
 import {bookBelongsToAccount} from './account-state.js';
+// JSONB adds spacing when serializing; leave headroom below its 256 KiB limit.
+const MAX_STATE_BYTES=240*1024;
+const stateBytes=value=>new TextEncoder().encode(JSON.stringify(value)).length;
+const syncSummary=(pending,oversized)=>oversized?'Часть данных не помещается в облако. Они сохранены на устройстве; создайте резервную копию.':pending?'Изменения ожидают отправки…':'Синхронизировано';
 const uuid=()=>{const bytes=crypto.getRandomValues(new Uint8Array(16));bytes[6]=(bytes[6]&15)|64;bytes[8]=(bytes[8]&63)|128;const h=[...bytes].map(x=>x.toString(16).padStart(2,'0')).join('');return h.slice(0,8)+'-'+h.slice(8,12)+'-'+h.slice(12,16)+'-'+h.slice(16,20)+'-'+h.slice(20);};
 export class CloudSync{
- constructor(callbacks){this.cb=callbacks;this.user=null;this.remote=[];this.running=false;this.paused=false;this.failures=0;this.fullSyncRequested=false;this.timer=null;this.retryTimer=null;this.resyncRequested=false;this.status='Проверяем облако…';this.owner=null;this.pending={};this.deviceId=null;this.details={books:0,states:0,downloaded:0};this.lastSuccessfulAt=null;this.remoteBooksCount=0;}
+ constructor(callbacks){this.cb=callbacks;this.user=null;this.remote=[];this.running=false;this.paused=false;this.failures=0;this.fullSyncRequested=false;this.timer=null;this.retryTimer=null;this.resyncRequested=false;this.status='Проверяем облако…';this.owner=null;this.pending={};this.deviceId=null;this.details={books:0,states:0,downloaded:0};this.lastSuccessfulAt=null;this.remoteBooksCount=0;this.oversized=0;}
  async init(){
   try{
    // Device ID must survive a full browser restart. The old session-only ID
@@ -59,18 +63,20 @@ export class CloudSync{
   clearTimeout(this.timer);if(this.canSync())this.timer=setTimeout(()=>this.sync({uploadOnly:true}),key.startsWith('position:')?5000:1200);
  }
  async sendPending({allowHidden=false}={}){
-  const hadPending=Object.keys(this.pending).length>0;
+  const hadPending=Object.keys(this.pending).length>0;let oversized=0;
    for(const [key,record] of Object.entries({...this.pending})){
     if(!this.canSync()&&!allowHidden)break;
     if(!this.canQueue(key))continue;
     let existing=this.remote.find(x=>x.deviceId===this.deviceId&&x.key===key);
     if(key.startsWith('position:'))record.payload={...record.payload,marks:mergeMarks(record.payload.marks||[],...this.remote.filter(x=>x.key===key).map(x=>x.payload?.marks||[])),annotations:mergeAnnotations(record.payload.annotations||[],...this.remote.filter(x=>x.key===key).map(x=>x.payload?.annotations||[]))};
+    if(stateBytes(record.payload)>MAX_STATE_BYTES){oversized++;continue;}
     const headers={'Content-Type':'application/json','x-cloud-owner':this.owner,...(existing?.etag?{'If-Match':existing.etag}:{})};
     const response=await this.api('/api/cloud/state',{method:'PUT',headers,body:JSON.stringify({...record,deviceId:this.deviceId})});const saved=await response.json();
     const item={...record,deviceId:this.deviceId,etag:saved.etag};this.remote=this.remote.filter(x=>!(x.deviceId===this.deviceId&&x.key===key));this.remote.push(item);
     if(this.pending[key]?.clientUpdatedAt===record.clientUpdatedAt)delete this.pending[key];
    }
    if(hadPending)await storage.setPreference(`cloud-pending:${this.owner}:${this.deviceId}`,this.pending);
+   this.oversized=oversized;return oversized;
  }
  async sync({uploadOnly=false,allowHidden=false}={}){
   if(!this.canSync()&&!allowHidden)return;
@@ -84,7 +90,7 @@ export class CloudSync{
     const identity=await (await this.api('/api/cloud/identity')).json();
     if(identity.userId!==this.owner){this.resyncRequested=true;this.fullSyncRequested=true;return;}
     await this.sendPending({allowHidden});this.failures=0;this.error=null;this.lastSuccessfulAt=Date.now();
-    this.setStatus(Object.keys(this.pending).length?'Изменения ожидают отправки…':'Синхронизировано');return;
+    this.setStatus(syncSummary(Object.keys(this.pending).length,this.oversized));return;
    }
    const response=await this.api('/api/cloud');const snapshot=await response.json();
    // Preserve per-account unsent edits and adopt unauthenticated edits only
@@ -161,7 +167,7 @@ export class CloudSync{
     if(this.canSync())this.retryTimer=setTimeout(()=>{this.retryTimer=null;this.sync();},Math.min(300000,15000*2**Math.min(5,this.failures-1)));
    }else{
     this.failures=0;this.error=null;
-    this.setStatus(Object.keys(this.pending).length?'Изменения ожидают отправки…':'Синхронизировано');
+    this.setStatus(syncSummary(Object.keys(this.pending).length,this.oversized));
    }
    if(added||remoteChanged)this.cb.libraryChanged?.();
   }catch(e){

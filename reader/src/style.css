@@ -885,3 +885,12 @@ body:not(.reading) .notice{bottom:calc(80px + env(safe-area-inset-bottom,0px))}
 .source-original-sheet .sheet-content{display:flex;flex-direction:column;flex:1;min-height:0;padding:0;overflow:hidden}
 .original-reader-disclaimer{flex:none;margin:0;padding:8px 14px;background:var(--soft);color:var(--muted);font-size:12px;line-height:1.4}
 .source-original-stage{position:relative;flex:1;min-height:0;overflow:hidden}
+
+/* A compact shelf toolbar, with an explicit removable collection filter. */
+.library .shelf-view #shelf-options{width:44px;min-width:44px}
+.library .shelf-view #shelf-options.filter-active{color:var(--accent)}
+#shelf-filter-slot{margin:0 0 12px}
+#shelf-filter-slot[hidden]{display:none}
+.collection-chip{display:inline-flex;align-items:center;gap:8px;max-width:100%;min-height:44px;padding:8px 12px;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--ink);font-size:13px;text-align:left;overflow-wrap:anywhere}
+.collection-chip .icon{width:18px;height:18px;flex:none;color:var(--muted)}
+@media(max-width:359px){.library .shelf-top h2{font-size:18px}.library .shelf-view{gap:0}}
