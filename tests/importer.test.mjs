@@ -148,3 +148,19 @@ test('FB2 inline title and stanza words keep the whitespace between inline eleme
  assert.deepEqual(b.blocks.map(x=>x.text),['Два слова','Строка АСтрока Б']);
  assert.match(b.blocks[1].html,/Строка А<br\/>Строка Б/);
 });
+
+test('EPUB preserves standard named character references including multiple code points',async()=>{
+ const b=await importBook(extendedEpub('<p>&Alpha; &eacute; &frac12; &NotEqualTilde; &fjlig; &ensp; &amp; &lt; &gt;</p><pre><![CDATA[&Alpha; &NotEqualTilde;]]></pre>'),'entities.epub');
+ assert.equal(b.blocks[0].text,'Α é ½ ≂̸ fj \u2002 & < >');
+ assert.equal(b.blocks[1].text,'&Alpha; &NotEqualTilde;');
+ await assert.rejects(importBook(extendedEpub('<p>&not_an_entity;</p>'),'unknown.epub'),/XML|поврежд/i);
+});
+test('tables keep the original caption, cell spans and row grouping without executable attributes',async()=>{
+ const b=await importBook(extendedEpub('<table><caption>Таблица исследования</caption><thead><tr><th colspan="2" onclick="evil()">Заголовок</th></tr></thead><tbody><tr><td rowspan="2">Общее</td><td>А</td></tr><tr><td>Б</td></tr></tbody><tfoot><tr><td colspan="2">Итог</td></tr></tfoot></table>'),'table.epub');
+ assert.equal(b.blocks[0].text,'Таблица исследованияЗаголовокОбщееАБИтог');
+ assert.match(b.blocks[0].html,/<caption>Таблица исследования<\/caption>/);
+ assert.match(b.blocks[0].html,/<th colspan="2">Заголовок<\/th>/);
+ assert.match(b.blocks[0].html,/<td rowspan="2">Общее<\/td>/);
+ assert.match(b.blocks[0].html,/<tfoot>/);
+ assert.doesNotMatch(b.blocks[0].html,/onclick|evil/);
+});

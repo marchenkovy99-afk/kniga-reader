@@ -73,8 +73,67 @@ try{
    return r.top>=v.top-1&&r.bottom<=v.bottom+1;
   },sentinel);
   assert.ok(final,'final line must be visible when scrolling to the end');
+  assert.deepEqual(await savedAnchor(),{block:2,offset:sentinel.length},'end of book must persist as the exact final source boundary');
+  assert.equal(await page.locator('#reading-percent').textContent(),'100% книги');
+  await page.setViewportSize({width:856,height:688});
+  await page.waitForFunction(()=>document.querySelector('.reader')?.clientWidth===856&&document.querySelector('#book-stage')?.dataset.layoutState==='ready');
+  await page.waitForTimeout(350);
+  assert.deepEqual(await savedAnchor(),{block:2,offset:sentinel.length},'folding at the end must preserve the final source boundary');
+  assert.equal(await page.locator('#reading-percent').textContent(),'100% книги');
+  await page.setViewportSize({width:390,height:790});
   await page.locator('#to-library').evaluate(el=>el.click());
  }
+ // A multi-column table has to preserve its grid rather than split cells.
+ // Even with maximum font and margins the rightmost text remains reachable.
+ await page.goto('https://reader.test/kniga-reader/?reading=pages');
+ const cells=Array.from({length:24},(_,row)=>Array.from({length:6},(_,col)=>'Ячейка '+row+':'+col+' — полный текст.'));
+ const grid='<table><tr><th colspan="6">Таблица</th></tr>'+cells.map(row=>'<tr>'+row.map(value=>'<td>'+value+'</td>').join('')+'</tr>').join('')+'</table>';
+ const tail='КОНЕЦ_ШИРОКОЙ_ТАБЛИЦЫ',unbroken='Длинноеслово'.repeat(90);
+ const wide=strToU8('<FictionBook><description><title-info><book-title>Табличная книга</book-title></title-info></description><body><p>Начало</p>'+grid+'<p>'+unbroken+'</p><p>'+tail+'</p></body></FictionBook>');
+ await page.locator('#file-input').setInputFiles({name:'table.fb2',mimeType:'application/octet-stream',buffer:Buffer.from(wide)});
+ await page.getByRole('button',{name:'Открыть книгу Табличная книга'}).click();
+ const ready=()=>page.waitForFunction(()=>document.querySelector('#book-stage')?.dataset.readingMode==='scroll'&&document.querySelector('#book-stage')?.dataset.layoutState==='ready');
+ await ready();
+ await page.locator('.reader').evaluate(e=>e.classList.remove('chrome-hidden'));
+ await page.locator('#appearance').click();
+ await page.locator('[data-tab="text"]').click();
+ for(const [key,value] of [['fontSize',48],['letterSpacing',3],['lineHeight',2.5]])await page.locator('#number-'+key).fill(String(value));
+ await page.locator('[data-tab="page"]').click();await page.locator('#number-margin').fill('72');
+ await page.locator('#close-sheet').click();await ready();
+ const tableExpected='НачалоТаблица'+cells.flat().join('')+unbroken+tail;
+ for(const [width,height] of [[390,790],[790,390],[688,856],[856,688]]){
+  await page.setViewportSize({width,height});await ready();await page.waitForTimeout(300);
+  assert.equal(await page.locator('.reading-scroll .book-text').textContent(),tableExpected);
+  assert.equal(await page.locator('.scroll-table th').getAttribute('colspan'),'6');
+  const geometry=await page.locator('.scroll-table').evaluate(el=>{
+   const reader=el.closest('.reading-scroll');
+   el.scrollLeft=el.scrollWidth;
+   const cell=el.querySelector('tr:last-child td:last-child'),r=cell.getBoundingClientRect(),box=el.getBoundingClientRect();
+   return {scrollable:el.scrollWidth>el.clientWidth,reachable:r.right<=box.right+2&&r.left>=box.left-2,readerFits:reader.scrollWidth<=reader.clientWidth+2,scrollLeft:el.scrollLeft};
+  });
+  assert.ok(geometry.scrollable&&geometry.reachable&&geometry.readerFits&&geometry.scrollLeft>0,JSON.stringify({width,height,geometry}));
+  if(width===390){
+   // Verify a real touch gesture, not only script-driven scrollLeft.
+   const wrapper=page.locator('.scroll-table');
+   const point=await wrapper.evaluate(el=>{
+    el.scrollLeft=0;const r=el.getBoundingClientRect(),v=el.closest('.reading-scroll').getBoundingClientRect();
+    return {start:r.right-24,end:r.left+24,y:Math.max(r.top,v.top)+60};
+   });
+   const touch=await page.context().newCDPSession(page);
+   await touch.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:point.start,y:point.y,id:1}]});
+   for(let i=1;i<=8;i++){await touch.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:point.start+(point.end-point.start)*i/8,y:point.y,id:1}]});await page.waitForTimeout(22);}
+   await touch.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await page.waitForTimeout(200);
+   assert.ok(await wrapper.evaluate(el=>el.scrollLeft>20),'native horizontal touch swipe must reveal table columns');
+   await touch.detach();
+  }
+  results.push({table:true,width,height,characters:tableExpected.length,wholeGrid:true});
+ }
+ await page.locator('.reading-scroll').evaluate(el=>{el.scrollTop=el.scrollHeight;});await page.waitForTimeout(350);
+ assert.equal(await page.locator('#reading-percent').textContent(),'100% книги');
+ // Reset global typography before remaining independent scenarios.
+ await page.locator('.reader').evaluate(e=>e.classList.remove('chrome-hidden'));
+ await page.locator('#appearance').click();await page.locator('#reset-settings').click();await page.locator('#close-sheet').click();await ready();
+ await page.locator('#to-library').evaluate(el=>el.click());await page.setViewportSize({width:390,height:790});
  // Deliberately corrupt stored presentation markup, leaving source text intact.
  // Normal pagination must refuse it and auto-switch to lossless source scrolling.
  await page.evaluate(async({prose,sentinel})=>{

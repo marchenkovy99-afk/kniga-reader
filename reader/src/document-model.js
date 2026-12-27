@@ -60,7 +60,8 @@ export function migrateAnchor(model,anchor={}){
  const found=anchor.blockId==null?-1:model.blocks.findIndex(b=>b.id===anchor.blockId);
  const block=Math.max(0,Math.min(model.blocks.length-1,found>=0?found:Number.isInteger(anchor.block)?anchor.block:0));
  const at=Math.max(0,Math.min(model.blocks[block].text.length,Number.isInteger(anchor.offset)?anchor.offset:0));
- const boundaries=blockBoundaries(model.blocks[block]);let low=0,high=boundaries.length-1;
- while(low<high){const mid=Math.ceil((low+high)/2);if(boundaries[mid]<=at)low=mid;else high=mid-1;}
- return {block,offset:boundaries[low]};
+ // A jump only needs the containing grapheme, not the full index of a
+ // potentially enormous paragraph. Pagination prepares its index separately.
+ const text=model.blocks[block].text;
+ return {block,offset:at===text.length?at:segmenter.segment(text).containing(at)?.index??0};
 }

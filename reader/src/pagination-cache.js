@@ -1,7 +1,7 @@
 import {sha256} from 'js-sha256';
 
 // Bump when pagination markup or the book-text layout CSS changes.
-const VERSION=20;
+const VERSION=21;
 const MAX_PERSISTED_PAGES=2001;
 const typography=['font','fontSize','lineHeight','margin','topInset','bottomInset','paragraphGap','indent','letterSpacing','align','hyphens'];
 const sourceHashes=new WeakMap();

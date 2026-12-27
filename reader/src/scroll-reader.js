@@ -22,6 +22,15 @@ export function createScrollReader(stage,{model,settings,width,onAnchor=()=>{},o
    Object.assign(paragraph.dataset,{block:String(index),from:'0',to:String(block.text.length),blockId:block.id});
   }
   paragraph.querySelectorAll('img').forEach(image=>{image.loading='lazy';});
+  // Complex tables must keep their column relationships. Give each outer table
+  // its own horizontal viewport, rather than clipping the whole reading area.
+  for(const table of paragraph.querySelectorAll('table')){
+   if(table.parentElement.closest('table'))continue;
+   let columns=1;for(const row of table.rows){let count=0;for(const cell of row.cells)count+=cell.colSpan;columns=Math.max(columns,count);}
+   const wrapper=doc.createElement('div');wrapper.className='scroll-table';wrapper.tabIndex=0;
+   wrapper.setAttribute('role','region');wrapper.setAttribute('aria-label','Таблица, горизонтальная прокрутка');
+   table.style.setProperty('--table-columns',String(columns));table.before(wrapper);wrapper.append(table);
+  }
   pages.push({start:{block:index,offset:0},end:{block:index,offset:block.text.length},fragments:[part]});
   nodes.push(paragraph);text.append(paragraph);
  }
@@ -45,7 +54,9 @@ export function createScrollReader(stage,{model,settings,width,onAnchor=()=>{},o
   range.setEnd(point.node,Math.min(point.offset+1,point.node.length));
   return range.getBoundingClientRect();
  }
+ function atEnd(){return viewport.scrollHeight-viewport.clientHeight-viewport.scrollTop<=2;}
  function getAnchor(){
+  if(viewport.scrollHeight>viewport.clientHeight+2&&atEnd())return {block:nodes.length-1,offset:model.blocks.at(-1).text.length};
   const y=viewport.getBoundingClientRect().top+Math.min(8,viewport.clientHeight/4),block=blockAt(y),paragraph=nodes[block];
   let offset=0;
   if(paragraph.getBoundingClientRect().top<y&&model.blocks[block].text.length){
@@ -63,7 +74,9 @@ export function createScrollReader(stage,{model,settings,width,onAnchor=()=>{},o
  function scrollToAnchor(target){
   if(disposed)return;
   const position=migrateAnchor(model,target),paragraph=nodes[position.block];
-  const rect=rangeAt(positionIn(paragraph,position.offset))||paragraph.getBoundingClientRect();
+  const point=positionIn(paragraph,position.offset),rect=rangeAt(point)||paragraph.getBoundingClientRect();
+  const table=point?.node.parentElement?.closest('.scroll-table');
+  if(table){const bounds=table.getBoundingClientRect();if(rect.left<bounds.left||rect.right>bounds.right)table.scrollLeft+=rect.left-bounds.left-8;}
   const top=viewport.getBoundingClientRect().top,revision=++programmatic;ignoreScroll=true;
   if(position.block===nodes.length-1&&position.offset===model.blocks[position.block].text.length)viewport.scrollTop=viewport.scrollHeight;
   else viewport.scrollTop+=rect.top-top-Math.min(8,viewport.clientHeight/4);
@@ -80,5 +93,5 @@ export function createScrollReader(stage,{model,settings,width,onAnchor=()=>{},o
   text.normalize();onMarkup(article);
  }
  function destroy(){disposed=true;win.cancelAnimationFrame(frame);viewport.removeEventListener('scroll',handleScroll);viewport.remove();}
- return {pages,viewport,getAnchor,scrollToAnchor,turn,refreshMarkup,destroy,sourceProgress};
+ return {pages,viewport,getAnchor,scrollToAnchor,turn,refreshMarkup,destroy,sourceProgress,atEnd};
 }

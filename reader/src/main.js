@@ -509,7 +509,8 @@ function updateProgress(){
   const title=chapterReadingStatus(pages,pageIndex,current.chapters)?.title||'';
   document.querySelector('#reader-chapter-remaining').textContent=title;
   document.querySelector('#reader-page-position').textContent='Прокрутка';
-  const position=scrollReader.sourceProgress.position(anchor),length=scrollReader.sourceProgress.length;
+  const length=scrollReader.sourceProgress.length,last=current.blocks.at(-1);
+  const position=anchor.block===current.blocks.length-1&&anchor.offset===last.text.length&&scrollReader.atEnd()?length:scrollReader.sourceProgress.position(anchor);
   const scrollPercent=Math.min(100,Math.round(position/Math.max(1,length)*100));
   document.querySelector('#reading-percent').textContent=`${scrollPercent}% книги`;
   document.querySelector('#reader-bottom-page-number').textContent=`${scrollPercent}%`;

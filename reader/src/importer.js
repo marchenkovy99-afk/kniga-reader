@@ -1,7 +1,8 @@
 import { unzipSync } from 'fflate';
+import {HTML_NAMED_ENTITIES} from './html-entities.js';
 import {PRESENTATION_VERSION,sourceStyles,blockPresentation,presentationClasses} from './book-presentation.js';
 const MAX_FILE=20*1024*1024, MAX_EXPANDED=60*1024*1024;
-export const SOURCE_AUDIT_VERSION=2;
+export const SOURCE_AUDIT_VERSION=3;
 const elements=n=>Array.from(n.childNodes||[]).filter(x=>x.nodeType===1);
 const tag=n=>(n.localName||n.nodeName||'').split(':').at(-1).toLowerCase();
 const all=(n,t)=>Array.from(n.getElementsByTagName('*')).filter(x=>tag(x)===t);
@@ -31,8 +32,12 @@ function epubSource(bytes){
   const declaration=whole.slice(prolog.length);
   return !/[\[\]]/.test(declaration)&&/^<!DOCTYPE\s+html(?:\s+PUBLIC\s+(?:"[^"]*"|'[^']*')\s+(?:"[^"]*"|'[^']*')|\s+SYSTEM\s+(?:"[^"]*"|'[^']*'))?\s*>$/i.test(declaration)?prolog:whole;
  });
- const entities={nbsp:160,ensp:8194,emsp:8195,thinsp:8201,ndash:8211,mdash:8212,hellip:8230,laquo:171,raquo:187,lsquo:8216,rsquo:8217,ldquo:8220,rdquo:8221,bull:8226,middot:183,copy:169,reg:174,trade:8482,euro:8364,shy:173};
- return source.replace(/<!\[CDATA\[[\s\S]*?\]\]>|<!--[\s\S]*?-->|&([A-Za-z][A-Za-z0-9]+);/g,(whole,name)=>entities[name]?`&#${entities[name]};`:whole);
+ // Numeric references keep decoded characters literal even when they are
+ // XML delimiters, and retain multi-codepoint entities without DTD resolution.
+ return source.replace(/<!\[CDATA\[[\s\S]*?\]\]>|<!--[\s\S]*?-->|&([A-Za-z][A-Za-z0-9]+);/g,(whole,name)=>{
+  if(!name||!Object.hasOwn(HTML_NAMED_ENTITIES,name))return whole;
+  return Array.from(HTML_NAMED_ENTITIES[name],c=>`&#${c.codePointAt(0)};`).join('');
+ });
 }
 function unzip(bytes){
  let total=0,count=0;
@@ -127,9 +132,16 @@ function convert(doc,root,ctx){
   // FB2 stanza containers formerly flattened their lines into one paragraph.
   // BR retains the original text offsets while restoring the visual line breaks.
   if(t==='stanza')return lines(n);
-  const mapped={emphasis:'em',strong:'strong',em:'em',b:'strong',i:'em',sup:'sup',sub:'sub',strikethrough:'s',s:'s',code:'code',u:'u',td:'td',th:'th',tr:'tr',tbody:'tbody',thead:'thead',table:'table',li:'li',ul:'ul',ol:'ol'}[t];
+  const mapped={emphasis:'em',strong:'strong',em:'em',b:'strong',i:'em',sup:'sup',sub:'sub',strikethrough:'s',s:'s',code:'code',u:'u',td:'td',th:'th',tr:'tr',tbody:'tbody',thead:'thead',tfoot:'tfoot',caption:'caption',colgroup:'colgroup',col:'col',table:'table',li:'li',ul:'ul',ol:'ol'}[t];
   const classes=presentationClasses(ctx.style?.(n));
-  return mapped?`<${mapped}${classes?` class="${classes}"`:''}>${inner()}</${mapped}>`:classes?`<span class="${classes}">${inner()}</span>`:inner();
+  function spanAttr(name,min,max){
+   const raw=n.getAttribute(name);
+   if(!raw||!/^\d+$/.test(raw))return '';
+   const value=Number(raw);return Number.isSafeInteger(value)&&value>=min&&value<=max?` ${name}="${value}"`:'';
+  }
+  const spans=['td','th'].includes(t)?spanAttr('colspan',1,1000)+spanAttr('rowspan',0,65534):['col','colgroup'].includes(t)?spanAttr('span',1,1000):'';
+  if(t==='col')return `<col${spans} />`;
+  return mapped?`<${mapped}${spans}${classes?` class="${classes}"`:''}>${inner()}</${mapped}>`:classes?`<span class="${classes}">${inner()}</span>`:inner();
  }
  const add=(n,type,sourceId,children=null)=>{
   let html=children?children.map(safe).join(''):tag(n)==='title'?lines(n):Array.from(n.childNodes).map(safe).join('');

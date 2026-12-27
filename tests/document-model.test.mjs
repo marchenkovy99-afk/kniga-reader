@@ -37,3 +37,10 @@ test('large grapheme preparation yields and cancels without caching a partial in
  const recovered=await prepareBlockBoundaries(block,{yieldWork:async()=>{yields++;}});
  assert.equal(recovered.length,10001);assert.equal(recovered.at(-1),20000);assert.ok(yields>2);
 });
+
+test('anchor migration can directly locate a grapheme in a long source paragraph',()=>{
+ const unit='е\u0301👨‍👩‍👧‍👦🇷🇺👍🏽',text=unit.repeat(12000);
+ const model=createDocumentModel([{type:'p',text,html:text}]);
+ const base=unit.length*11000;
+ for(const [offset,want] of [[base,base],[base+1,base],[base+4,base+2],[base+14,base+13],[base+20,base+17],[text.length,text.length]])assert.deepEqual(migrateAnchor(model,{block:0,offset}),{block:0,offset:want});
+});
