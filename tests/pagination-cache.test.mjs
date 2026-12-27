@@ -32,7 +32,7 @@ test('explicit rollback engine never reuses new engine pagination',async()=>{
 test('typography, viewport, browser and source changes each require new pagination',async()=>{
  for(const change of [
   {settings:{...defaults,fontSize:30}},{settings:{...defaults,font:'sans'}},{settings:{...defaults,lineHeight:2}},
-  {settings:{...defaults,margin:40}},{settings:{...defaults,hyphens:false}},{settings:{...defaults,align:'justify'}},
+  {settings:{...defaults,margin:40}},{settings:{...defaults,topInset:18}},{settings:{...defaults,bottomInset:18}},{settings:{...defaults,hyphens:false}},{settings:{...defaults,align:'justify'}},
   {settings:{...defaults,indent:2}},{settings:{...defaults,letterSpacing:1}},{settings:{...defaults,paragraphGap:1}},
   {width:780,height:390},{environment:'different-browser'},
   {blocks:[{text:'Новая редакция',html:'Новая редакция'}]},
@@ -123,4 +123,13 @@ test('newly paginated markup must pass the configured source validator',async()=
  await assert.rejects(cache.load(input()),/целостност|страниц/i);
  await assert.rejects(cache.load(input()),/целостност|страниц/i);
  assert.equal(calculations,2,'failed source verification must not poison persistent or memory caches');
+});
+
+test('more than 2001 legitimate pages still open completely without persisting an oversized cache',async()=>{
+ const text='А'.repeat(2100),full=Array.from(text,(_,i)=>({html:'<div>А</div>',start:{block:0,offset:i},end:{block:0,offset:i+1}}));
+ let writes=0,validated=0;
+ const storage={...disk(),setPreference:async()=>writes++};
+ const cache=createPaginationCache({storage,paginate:async()=>full,validatePages:(_,result)=>{validated++;assert.equal(result.length,2100);}});
+ assert.deepEqual(await cache.load({...input(),blocks:[{html:text,text}]}),full);
+ assert.equal(validated,1);assert.equal(writes,0);
 });

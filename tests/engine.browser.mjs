@@ -13,7 +13,7 @@ const root=fileURLToPath(new URL('../',import.meta.url)),out=await mkdtemp(join(
 await cp(join(root,'docs'),join(out,'kniga-reader'),{recursive:true});
 const index=join(out,'kniga-reader/index.html');
 await writeFile(index,(await readFile(index,'utf8')).replace(/connect-src[^;\"]*/g,"connect-src 'none'"));
-for(const name of ['engine','engine-performance','reading-insets'])execFileSync(process.execPath,[join(root,'tests/build-engine-fixture.mjs'),name,join(out,`${name}.html`)],{cwd:root});
+for(const name of ['engine','engine-performance','reading-insets','fold-source-integrity'])execFileSync(process.execPath,[join(root,'tests/build-engine-fixture.mjs'),name,join(out,`${name}.html`)],{cwd:root});
 execFileSync(process.execPath,[join(root,'tests/build-rendered-reader-fixture.mjs'),join(out,'reader.html')],{cwd:root});
 const server=createServer(async(req,res)=>{
  try{
@@ -29,11 +29,11 @@ const base=`http://127.0.0.1:${server.address().port}`;
 await mkdir(join(root,'test-results/engine'),{recursive:true});
 try{
  for(const browserName of (process.env.ENGINE_BROWSERS||'chromium,webkit').split(',')){
-  const browser=await playwright[browserName].launch({headless:true});
+  const browser=await playwright[browserName].launch({headless:true,...(browserName==='chromium'&&process.env.CHROMIUM_EXECUTABLE?{executablePath:process.env.CHROMIUM_EXECUTABLE}:{})});
   try{
    const context=await browser.newContext({viewport:{width:1200,height:1000},serviceWorkers:'block'});
    await context.route('**/*.supabase.co/**',route=>route.abort());
-   for(const fixture of ['engine','reader','engine-performance','reading-insets']){
+   for(const fixture of ['engine','reader','engine-performance','reading-insets','fold-source-integrity']){
     const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
     await page.goto(`${base}/${fixture}.html`);
     await page.waitForFunction(()=>['pass','fail'].includes(document.body.dataset.result),null,{timeout:180000});
@@ -68,3 +68,4 @@ try{
   }finally{await browser.close();}
  }
 }finally{server.close();}
+if((process.env.ENGINE_BROWSERS||'chromium,webkit').split(',').includes('chromium'))execFileSync(process.execPath,[join(root,'tests/fold-scroll.browser.mjs')],{cwd:root,stdio:'inherit'});

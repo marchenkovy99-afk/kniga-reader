@@ -808,3 +808,15 @@ body.reading .book-text .paragraph {
 body.reading .book-text .paragraph:not(.book-verse):not(.book-preformatted) {
   overflow-wrap: break-word;
 }
+
+/* Lossless reading fallback: scrollable original blocks, never clipped pages. */
+.reading-scroll{position:absolute;inset:0;overflow:auto;overscroll-behavior:contain;touch-action:pan-y;scrollbar-width:thin;background:var(--paper)}
+.book-stage[data-layout-state=pending] .reading-scroll{visibility:hidden;pointer-events:none}
+.reading-scroll .scroll-book-page{min-height:100%;height:auto;overflow:visible}
+.reading-scroll .scroll-book-text{height:auto;min-height:100%;width:100%;overflow:visible;overflow-wrap:anywhere}
+.reading-scroll .scroll-book-text .paragraph{overflow-wrap:anywhere;word-break:normal}
+.reading-scroll .scroll-book-text .paragraph:has(img){height:auto}
+.reading-scroll .scroll-book-text img{max-width:100%;max-height:min(65vh,560px);width:auto;height:auto;object-fit:contain}
+.reading-scroll .scroll-book-text table{table-layout:fixed;width:100%;overflow-wrap:anywhere}
+.reading-scroll .scroll-plain-source{white-space:pre-wrap;overflow-wrap:anywhere}
+.reading-scroll .book-preformatted{white-space:pre-wrap;overflow-wrap:anywhere}

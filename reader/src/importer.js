@@ -52,19 +52,48 @@ const mimeFor=p=>({'png':'image/png','jpg':'image/jpeg','jpeg':'image/jpeg','gif
 function imageData(bytes,mime){if(!bytes||!/^image\/(png|jpeg|gif|webp)$/.test(mime))return null;return `data:${mime};base64,${base64(bytes)}`;}
 function convert(doc,root,ctx){
  const blocks=[];
+ const excluded=new Set(['script','style','iframe','object','embed','form','input','button','audio','video','svg','math']);
+ const blockTags=new Set(['p','v','section','div','title','subtitle','text-author','blockquote','poem','stanza','epigraph','cite','h1','h2','h3','h4','h5','h6','ul','ol','table','image','img','pre','empty-line','figure','figcaption','article','aside','header','footer','nav','dl','dt','dd','address','hr']);
+ const isText=n=>n.nodeType===3||n.nodeType===4;
+ const isBlock=n=>n.nodeType===1&&blockTags.has(tag(n));
+ // FB2 line containers may contain direct text and CDATA as well as paragraphs.
+ // Insert breaks between actual line elements, not between arbitrary inline runs.
+ function lines(n){
+  let html='',previousLine=false;
+  for(const child of Array.from(n.childNodes)){
+   if(isText(child)&&!child.nodeValue.trim())continue;
+   const line=isBlock(child);
+   if(html&&(line||previousLine))html+='<br/>';
+   html+=safe(child);previousLine=line;
+  }
+  return html;
+ }
+ // Independent source walk: compare actual imported non-whitespace characters
+ // to the document, excluding unsupported executable content and image notices.
+ const auditSource=n=>{
+  if(isText(n))return n.nodeValue;
+  if(n.nodeType!==1||excluded.has(tag(n))||['img','image'].includes(tag(n)))return '';
+  return Array.from(n.childNodes).map(auditSource).join('');
+ };
+ const auditOutput=n=>{
+  if(isText(n))return n.nodeValue;
+  if(n.nodeType!==1||n.getAttribute('data-libra-generated')==='image-warning')return '';
+  return Array.from(n.childNodes).map(auditOutput).join('');
+ };
+ const sourceParts=[];
  function safe(n){
-  if(n.nodeType===3||n.nodeType===4){
+  if(isText(n)){
    let pre=false;for(let p=n.parentNode;p?.nodeType===1;p=p.parentNode)if(tag(p)==='pre'){pre=true;break;}
    return escapeHTML(pre?n.nodeValue:n.nodeValue.replace(/[ \t\r\n]+/g,' '));
   }
   if(n.nodeType!==1)return '';
   const t=tag(n);
-  if(['script','style','iframe','object','embed','form','input','button','audio','video','svg','math'].includes(t)){ctx.warnings.add('Исполняемые или неподдерживаемые элементы не отображаются.');return '';}
+  if(excluded.has(t)){ctx.warnings.add('Исполняемые или неподдерживаемые элементы не отображаются.');return '';}
   const inner=()=>Array.from(n.childNodes).map(safe).join('');
   if(t==='image'||t==='img'){
    const ref=n.getAttribute('l:href')||n.getAttribute('xlink:href')||n.getAttribute('href')||n.getAttribute('src');
    const src=ctx.image(ref);
-   if(!src){ctx.warnings.add('Часть изображений недоступна или имеет неподдерживаемый формат.');return '<span>[Изображение недоступно]</span>';}
+   if(!src){ctx.warnings.add('Часть изображений недоступна или имеет неподдерживаемый формат.');return '<span data-libra-generated="image-warning">[Изображение недоступно]</span>';}
    return `<img src="${src}" alt="${escapeHTML(n.getAttribute('alt')||'Иллюстрация')}" />`;
   }
   if(t==='a'){
@@ -75,32 +104,48 @@ function convert(doc,root,ctx){
   if(['br','empty-line'].includes(t))return '<br/>';
   // FB2 stanza containers formerly flattened their lines into one paragraph.
   // BR retains the original text offsets while restoring the visual line breaks.
-  if(t==='stanza')return elements(n).map(safe).join('<br/>');
+  if(t==='stanza')return lines(n);
   const mapped={emphasis:'em',strong:'strong',em:'em',b:'strong',i:'em',sup:'sup',sub:'sub',strikethrough:'s',s:'s',code:'code',u:'u',td:'td',th:'th',tr:'tr',tbody:'tbody',thead:'thead',table:'table',li:'li',ul:'ul',ol:'ol'}[t];
   const classes=presentationClasses(ctx.style?.(n));
   return mapped?`<${mapped}${classes?` class="${classes}"`:''}>${inner()}</${mapped}>`:classes?`<span class="${classes}">${inner()}</span>`:inner();
  }
- const add=(n,type,sourceId)=>{
-  let html=tag(n)==='title'?elements(n).map(safe).join('<br/>'):Array.from(n.childNodes).map(safe).join('');
-  if(['img','image','empty-line'].includes(tag(n)))html=safe(n);
-  if(['table','ul','ol','stanza'].includes(tag(n)))html=safe(n);
-  const text=xml(`<r>${html}</r>`).documentElement.textContent;
+ const add=(n,type,sourceId,children=null)=>{
+  let html=children?children.map(safe).join(''):tag(n)==='title'?lines(n):Array.from(n.childNodes).map(safe).join('');
+  if(!children&&['img','image','empty-line','br','table','ul','ol','stanza'].includes(tag(n)))html=safe(n);
+  const parsed=xml(`<r>${html}</r>`).documentElement,text=parsed.textContent;
   if(!text.trim()&&!html.includes('<img')&&!html.includes('<br'))return;
-  blocks.push({id:`b${ctx.index++}`,type,html,text,sourceId:sourceId||ctx.id(n.getAttribute('id')||'')||null,presentation:blockPresentation(n,ctx.style)});
+  sourceParts.push(auditOutput(parsed));
+  blocks.push({id:`b${ctx.index++}`,type,html,text,sourceId:sourceId||(children?null:ctx.id(n.getAttribute('id')||''))||null,presentation:blockPresentation(n,ctx.style)});
  };
  function visit(n,sourceId=null){
-  if(n.nodeType===3){if(n.nodeValue.trim())add(n.parentNode,'p',sourceId);return;}
   if(n.nodeType!==1)return;
-  const t=tag(n), id=ctx.id(n.getAttribute('id')||'')||sourceId;
-  if(['script','style','iframe','object','embed','svg','math'].includes(t)){safe(n);return;}
+  const t=tag(n),id=ctx.id(n.getAttribute('id')||'')||sourceId;
+  if(excluded.has(t)){safe(n);return;}
   if(t==='title'||/^h[1-6]$/.test(t)){add(n,/^h[3-6]$/.test(t)?'h3':'h2',id);return;}
-  if(['p','v','subtitle','text-author','img','image','table','ul','ol','empty-line','pre'].includes(t)){add(n,t==='subtitle'?'h3':t==='v'?'verse':'p',id);return;}
-  const hasBlock=elements(n).some(x=>['p','section','div','title','blockquote','poem','stanza','epigraph','cite','h1','h2','h3','h4','h5','h6','ul','ol','table','image','img','pre'].includes(tag(x)));
-  if(!hasBlock&&n.textContent.trim()){add(n,'p',id);return;}
-  let pending=id;
-  for(const child of Array.from(n.childNodes)){if(child.nodeType===1){const before=blocks.length;visit(child,pending);if(blocks.length>before)pending=null;}else if(child.nodeType===3&&child.nodeValue.trim()){blocks.push({id:`b${ctx.index++}`,type:'p',html:escapeHTML(child.nodeValue),text:child.nodeValue,sourceId:pending});pending=null;}}
+  if(['p','v','subtitle','text-author','img','image','table','ul','ol','empty-line','pre','stanza','figcaption','dt','dd'].includes(t)){add(n,t==='subtitle'?'h3':t==='v'?'verse':'p',id);return;}
+  const children=Array.from(n.childNodes);
+  if(!children.some(isBlock)){add(n,'p',id);return;}
+  // Keep consecutive inline nodes in one block; splitting them separately
+  // used to lose CDATA, line breaks, link markup and word spacing.
+  let pending=id,inline=[];
+  const flush=()=>{
+   if(!inline.length)return;
+   const before=blocks.length;
+   const inlineId=inline.find(child=>child.nodeType===1&&child.getAttribute('id'));
+   add(n,'p',pending||ctx.id(inlineId?.getAttribute('id')||''),inline);
+   if(blocks.length>before)pending=null;
+   inline=[];
+  };
+  for(const child of children){
+   if(isBlock(child)){flush();const before=blocks.length;visit(child,pending);if(blocks.length>before)pending=null;}
+   else if(isText(child)||child.nodeType===1)inline.push(child);
+  }
+  flush();
  }
  visit(root);
+ const nonWhitespace=value=>value.replace(/\s/gu,'');
+ if(nonWhitespace(auditSource(root))!==nonWhitespace(sourceParts.join('')))
+  throw new Error('Импорт остановлен: обнаружено расхождение с исходным текстом. Файл не усечён.');
  return blocks;
 }
 function finish(book){

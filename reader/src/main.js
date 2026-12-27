@@ -19,6 +19,7 @@ import {mergeMarks,preferRemoteAppearance,bookAppearanceKey,resolveReadingAppear
 import {mergeAnnotations,chapterReadingStatus} from './reading-features.js';
 import {createReadingFullscreen} from './reading-fullscreen.js';
 import {trackReaderWindow,viewportPaintQuery} from './reader-window.js';
+import {createScrollReader} from './scroll-reader.js';
 import './style.css';
 import {renderCover,prepareCoverImage} from './covers.js';
 import {assertPageIntegrity} from './page-integrity.js';
@@ -34,6 +35,7 @@ const button=(name,label,id,extra='')=>`<button class="icon-button" id="${id}" a
 let books=[],settings={...defaults},current=null,pages=[],pageIndex=0,flip=null,abort=null,layoutTimer,saveTimer,anchor={block:0,offset:0},busy=false,settingsTab='text',resizeObserver,lastSize='',sheetReturn=null;
 const readerEngine=new URLSearchParams(location.search).get('engine')==='legacy'?'legacy':'dom';
 let readerPageRenderer=null,paginationComplete=true,geometryRecovery=0,readerLayoutWidth=0;
+let scrollReader=null,preferScroll=new URLSearchParams(location.search).get('reading')==='scroll';
 let libraryView='grid',readingTouched=false,selectionUI=null,pendingJump=null;
 let cloud=null,cloudPoll=null,authListenerRegistered=false,settingsUpdatedAt=0,globalSettings={...defaults},pageNodes=[],libraryStatusFilter='';
 const accountState=createAccountState(storage),appearanceWriters=new Map();
@@ -115,7 +117,7 @@ function fileInput(){return '<input id="file-input" type="file" accept=".fb2,.fb
 function ensureSheet(){if(!document.querySelector('#sheet')){const d=document.createElement('dialog');d.id='sheet';document.body.append(d);d.addEventListener('click',e=>{if(e.target===d)closeSheet();});d.addEventListener('close',()=>{sheetReturn?.focus();});}}
 function openSheet(title,html,wide=false){ensureSheet();const d=document.querySelector('#sheet');sheetReturn=document.activeElement;d.className=wide?'sheet wide':'sheet';d.innerHTML=`<div class="handle"></div><header class="sheet-header"><h2>${title}</h2>${button('close','Закрыть','close-sheet')}</header><div class="sheet-content">${html}</div>`;d.querySelector('#close-sheet').onclick=closeSheet;if(!d.open)d.showModal();}
 function closeSheet(){document.querySelector('#sheet')?.close();}
-function dispose(){clearQuoteActions();selectionUI?.destroy();selectionUI=null;pendingJump=null;abort?.abort();clearTimeout(layoutTimer);resizeObserver?.disconnect();resizeObserver=null;pageNodes=[];readerPageRenderer?.clear();readerPageRenderer=null;paginationComplete=true;if(flip){flip.destroy();flip=null;}pages=[];}
+function dispose(){scrollReader?.destroy();scrollReader=null;clearQuoteActions();selectionUI?.destroy();selectionUI=null;pendingJump=null;abort?.abort();clearTimeout(layoutTimer);resizeObserver?.disconnect();resizeObserver=null;pageNodes=[];readerPageRenderer?.clear();readerPageRenderer=null;paginationComplete=true;if(flip){flip.destroy();flip=null;}pages=[];}
 // Passive saves preserve the revision; only user edits may outrank another device.
 async function persistPosition(){if(!current)return;const book=current,id=book.id,owner=(book.localStateOwner===undefined?localOwner:book.localStateOwner);const data={...(current.progress||{}),anchor:{...anchor},marks:current.marks||[],updatedAt:current.progress?.updatedAt||0};current.progress=data;try{await localState(owner).setPreference(`position:${id}`,data);if(data.updatedAt)cloud?.queue(`position:${id}`,data,data.updatedAt,owner);}catch(e){message(e.message,true);}}
 function scheduleSave(){if(current){readingTouched=true;current.progress={...(current.progress||{}),updatedAt:Math.max(Date.now(),(current.progress?.updatedAt||0)+1)};}clearTimeout(saveTimer);saveTimer=setTimeout(persistPosition,220);}
@@ -261,7 +263,7 @@ async function openBook(id){
  document.querySelector('#appearance').onclick=showSettings;document.querySelector('#cycle-theme').onclick=()=>{settings.theme=['paper','white','night','oled','auto'][(['paper','white','night','oled','auto'].indexOf(settings.theme)+1)%5];theme();saveSettings();};
 
  enableReaderGeometryReport();
- document.querySelector('#reading-progress').oninput=e=>{const el=e.target;el.style.setProperty('--reader-progress',`${Number(el.max)>0?Number(el.value)/Number(el.max)*100:0}%`);el.setAttribute('aria-valuetext',`Страница ${Number(el.value)+1} из ${pages.length}`);};
+ document.querySelector('#reading-progress').oninput=e=>{const el=e.target;el.style.setProperty('--reader-progress',`${Number(el.max)>0?Number(el.value)/Number(el.max)*100:0}%`);el.setAttribute('aria-valuetext',scrollReader?`Фрагмент ${Number(el.value)+1} из ${pages.length}`:`Страница ${Number(el.value)+1} из ${pages.length}`);};
  document.querySelector('#reading-progress').onchange=e=>{const target=Number(e.target.value);if(Number.isInteger(target)&&target>=0&&target<pages.length)goPage(target);};
  const openingStage=document.querySelector('#book-stage');
  await layout();
@@ -284,8 +286,32 @@ function checkRenderedPage(stage){
  if(!text||!visibleContentFits(text,stage))throw new Error('Страница не помещается целиком. Измените размер текста или поля. Исходный текст книги сохранён.');
 }
 function verifyVisiblePage(){
- const stage=document.querySelector('#book-stage');if(!stage||stage.dataset.layoutState!=='ready')return;
- try{checkRenderedPage(stage);}catch(error){if(geometryRecovery===0){geometryRecovery=1;const repair=geometryRepair(readReadingViewport(stage),pageNodes[pageIndex]?.querySelector('.book-text'),stage),book=current,controller=abort;paginationCache.remove(book.id).then(()=>{if(current===book&&abort===controller)layout(repair,1);});holdLayout();return;}holdLayout();const loader=document.querySelector('#page-loading');loader.textContent=error.message;loader.classList.add('layout-error');}
+ const stage=document.querySelector('#book-stage');if(!stage||stage.dataset.layoutState!=='ready'||scrollReader)return;
+ try{checkRenderedPage(stage);}catch(error){if(geometryRecovery===0){geometryRecovery=1;const repair=geometryRepair(readReadingViewport(stage),pageNodes[pageIndex]?.querySelector('.book-text'),stage),book=current,controller=abort;paginationCache.remove(book.id).then(()=>{if(current===book&&abort===controller)layout(repair,1);});holdLayout();return;}installScrollFallback(stage,anchor,error);}
+}
+function installScrollFallback(stage,target,reason=null){
+ const book=current;if(!book||!stage.isConnected)return;
+ abort?.abort();scrollReader?.destroy();scrollReader=null;
+ if(flip){flip.destroy();flip=null;}
+ pageNodes=[];readerPageRenderer?.clear();readerPageRenderer=null;
+ try{
+  const model=createDocumentModel(book.blocks,{id:book.id});
+  stage.replaceChildren();let next;
+  next=createScrollReader(stage,{model,settings,width:Math.floor(stage.clientWidth),onMarkup:renderNotesOnPage,onAnchor:value=>{
+   if(current!==book||scrollReader!==next||stage.dataset.layoutState!=='ready')return;
+   if(compareAnchors(value,anchor)===0)return;
+   anchor=value;pageIndex=pageForAnchor(pages,value);updateProgress();scheduleSave();
+  }});
+  scrollReader=next;pages=next.pages;paginationComplete=true;
+  anchor=migrateAnchor(model,target);pageIndex=pageForAnchor(pages,anchor);
+  stage.dataset.layoutState='ready';stage.dataset.paginationComplete='true';stage.dataset.readingMode='scroll';stage.removeAttribute('aria-busy');
+  next.viewport.addEventListener('click',e=>{const a=e.target.closest('[data-note]');if(a){e.preventDefault();showNote(a.dataset.note);return;}const mark=e.target.closest('[data-annotation]');if(mark){e.preventDefault();showReadingNotes(mark.dataset.annotation);}});
+  next.scrollToAnchor(anchor);pendingJump=null;updateProgress();
+  if(reason)message('Эта вёрстка не поместилась на странице. Включена непрерывная прокрутка без обрезки текста.');
+ }catch(error){
+  scrollReader?.destroy();scrollReader=null;pages=[];
+  holdLayout();const loader=document.querySelector('#page-loading');loader.textContent=error.message;loader.classList.add('layout-error');message(error.message,true);
+ }
 }
 async function layout(repair=null,attempt=0){
  if(!current)return;geometryRecovery=attempt;clearQuoteActions();holdLayout();const controller=new AbortController();abort=controller;
@@ -295,6 +321,7 @@ async function layout(repair=null,attempt=0){
  const loader=document.querySelector('#page-loading'),snapshot={...settings},bookSnapshot=current,paintQuery=viewportPaintQuery(window);
  const model=createDocumentModel(bookSnapshot.blocks,{id:bookSnapshot.id});
  const target=migrateAnchor(model,pendingJump||anchor);
+ if(preferScroll){installScrollFallback(stage,target);return;}
  let installed=false,initializing=false;
  const stillCurrent=()=>!controller.signal.aborted&&current===bookSnapshot&&document.querySelector('#book-stage')===stage;
  const sizeMatches=()=>sameReadingViewport(stage,viewport);
@@ -306,6 +333,7 @@ async function layout(repair=null,attempt=0){
   paginationComplete=complete;
   const firstPaint=!installed;
   if(!installed){
+   scrollReader?.destroy();scrollReader=null;delete stage.dataset.readingMode;
    if(flip){flip.destroy();flip=null;}
    readerPageRenderer?.clear();readerPageRenderer=readerEngine==='dom'?createPageRenderer(model):null;
    stage.innerHTML='';readerLayoutWidth=width;pages=result;pageIndex=pageForAnchor(pages,target);
@@ -347,7 +375,7 @@ async function layout(repair=null,attempt=0){
   const text=pageNodes[pageIndex]?.querySelector('.book-text');
   const smaller=geometryRepair(viewport,text,stage);
   if(attempt===0){await paginationCache.remove(bookSnapshot.id);if(stillCurrent())await layout(smaller,1);return;}
-  holdLayout();const errorLoader=document.querySelector('#page-loading');errorLoader.textContent=e.message;errorLoader.classList.add('layout-error');message(e.message,true);
+  installScrollFallback(stage,pendingJump||anchor,e);
  }
 }
 function appendPageNodes(){for(let i=pageNodes.length;i<pages.length;i++){const node=document.createElement('section');node.className='book-page';node.setAttribute('data-density','soft');node.setAttribute('aria-label',`Страница ${i+1}`);pageNodes.push(node);}}
@@ -357,6 +385,18 @@ function updateProgress(){
  const before=current.blocks.slice(0,anchor.block).reduce((sum,b)=>sum+b.text.length,0)+anchor.offset;
  const percent=Math.round(before/Math.max(1,current.chars)*100);
  document.querySelector('#reading-percent').textContent=`${Math.min(100,percent)}% книги`;
+ if(scrollReader){
+  const title=chapterReadingStatus(pages,pageIndex,current.chapters)?.title||'';
+  document.querySelector('#reader-chapter-remaining').textContent=title;
+  document.querySelector('#reader-page-position').textContent='Прокрутка';
+  document.querySelector('#reader-bottom-page-number').textContent=`${Math.min(100,percent)}%`;
+  const caption=document.querySelector('.appearance-position');if(caption)caption.textContent=`Прокрутка · ${Math.min(100,percent)}%`;
+  const progress=document.querySelector('#reading-progress');progress.max=Math.max(0,pages.length-1);progress.value=pageIndex;
+  progress.style.setProperty('--reader-progress',`${Math.min(100,percent)}%`);progress.setAttribute('aria-valuetext',`${Math.min(100,percent)}% книги`);
+  const marked=activeMarks(current).some(m=>compareAnchors(m.anchor,anchor)===0),bookmark=document.querySelector('#toggle-bookmark');
+  bookmark.classList.toggle('marked',marked);bookmark.setAttribute('aria-pressed',String(marked));
+  return;
+ }
  document.querySelector('#reader-chapter-remaining').textContent=chapterReadingStatus(pages,pageIndex,current.chapters)?.label||`До конца книги · ${pages.length-pageIndex} стр.`;
  document.querySelector('#reader-page-position').textContent=`${pageIndex+1} из ${pages.length}`;
  const caption=document.querySelector('.appearance-position');if(caption)caption.textContent=`${pageIndex+1} / ${pages.length} · ${chapterReadingStatus(pages,pageIndex,current.chapters)?.label||'До конца книги '+(pages.length-pageIndex)+' стр.'}`;
@@ -371,12 +411,12 @@ function updateProgress(){
  // Only the active page is exposed to assistive technology; physical page layers stay visual.
  document.querySelectorAll('.book-page').forEach((el,i)=>el.setAttribute('aria-hidden',String(i!==pageIndex)));
 }
-function turn(dir){if(selectionUI?.active||!flip||!pages.length)return;const next=flip.getCurrentPageIndex()+dir;if(next<0||next>=pages.length||!flip.isReady())return;goPage(next);}
-function goPage(index){clearQuoteActions();if(!flip||!pages.length||document.querySelector('#book-stage')?.dataset.layoutState!=='ready')return;pageIndex=Math.max(0,Math.min(pages.length-1,index));hydrateAround(pageIndex);flip.turnToPage(pageIndex);anchor={...pages[pageIndex].start};current.progress={...current.progress,updatedAt:Date.now()};updateProgress();scheduleSave();requestAnimationFrame(verifyVisiblePage);}
-function jump(target){closeSheet();if(!current)return;if(document.querySelector('#book-stage')?.dataset.layoutState!=='ready'||(!paginationComplete&&compareAnchors(pages.at(-1).end,target)<0)){pendingJump={...target};scheduleLayout();return;}goPage(pageForAnchor(pages,target));anchor={...target};updateProgress();scheduleSave();}
+function turn(dir){if(selectionUI?.active)return;if(scrollReader){scrollReader.turn(dir);return;}if(!flip||!pages.length)return;const next=flip.getCurrentPageIndex()+dir;if(next<0||next>=pages.length||!flip.isReady())return;goPage(next);}
+function goPage(index){clearQuoteActions();if(scrollReader&&pages.length&&document.querySelector('#book-stage')?.dataset.layoutState==='ready'){pageIndex=Math.max(0,Math.min(pages.length-1,index));anchor={...pages[pageIndex].start};scrollReader.scrollToAnchor(anchor);updateProgress();scheduleSave();return;}if(!flip||!pages.length||document.querySelector('#book-stage')?.dataset.layoutState!=='ready')return;pageIndex=Math.max(0,Math.min(pages.length-1,index));hydrateAround(pageIndex);flip.turnToPage(pageIndex);anchor={...pages[pageIndex].start};current.progress={...current.progress,updatedAt:Date.now()};updateProgress();scheduleSave();requestAnimationFrame(verifyVisiblePage);}
+function jump(target){closeSheet();if(!current)return;if(scrollReader&&document.querySelector('#book-stage')?.dataset.layoutState==='ready'){anchor=migrateAnchor(createDocumentModel(current.blocks,{id:current.id}),target);pageIndex=pageForAnchor(pages,anchor);scrollReader.scrollToAnchor(anchor);updateProgress();scheduleSave();return;}if(document.querySelector('#book-stage')?.dataset.layoutState!=='ready'||(!paginationComplete&&compareAnchors(pages.at(-1).end,target)<0)){pendingJump={...target};scheduleLayout();return;}goPage(pageForAnchor(pages,target));anchor={...target};updateProgress();scheduleSave();}
 function toggleBookmark(){
  if(!current||!pages.length)return;
- const marks=current.marks||[],existing=activeMarks(current).find(m=>pageForAnchor(pages,m.anchor)===pageIndex);
+ const marks=current.marks||[],existing=activeMarks(current).find(m=>scrollReader?compareAnchors(m.anchor,anchor)===0:pageForAnchor(pages,m.anchor)===pageIndex);
  const mark=existing?{...existing,deleted:true,changedAt:Date.now()}:{anchor:{...anchor},label:current.blocks[anchor.block]?.text.slice(anchor.offset,anchor.offset+90)||current.title,changedAt:Date.now(),deleted:false};
  current.marks=mergeMarks(marks,[mark]);current.progress={...current.progress,updatedAt:Date.now()};updateProgress();persistPosition();message(existing?'Закладка снята.':'Закладка сохранена.');
 }
@@ -428,7 +468,7 @@ function showSettings(){
  const tabs=`<div class="segmented" role="tablist" aria-label="Раздел настроек"><button role="tab" data-tab="text" aria-selected="${settingsTab==='text'}">Текст</button><button role="tab" data-tab="page" aria-selected="${settingsTab==='page'}">Страница</button><button role="tab" data-tab="themes" aria-selected="${settingsTab==='themes'}">Тема</button></div>`;
  let html='';
  if(settingsTab==='text')html=`<div class="appearance-presets" aria-label="Готовые настройки"><button data-preset="novel">Роман</button><button data-preset="nonfiction">Нон-фикшн</button><button data-preset="compact">Компактно</button></div><label class="select-setting"><span>Шрифт</span><select id="font-select" aria-label="Шрифт"><option value="serif">Книжный</option><option value="literary">Классический</option><option value="sans">Без засечек</option></select></label>${rangeControl('fontSize')}${rangeControl('lineHeight')}${rangeControl('letterSpacing')}<details class="advanced"><summary>Абзацы и выравнивание</summary>${rangeControl('paragraphGap')}${rangeControl('indent')}<label class="select-setting"><span>Выравнивание</span><select id="align-select" aria-label="Выравнивание"><option value="left">По левому краю</option><option value="justify">По ширине</option></select></label><label class="switch-row"><span>Переносы слов</span><input type="checkbox" id="hyphens-check" ${settings.hyphens?'checked':''}></label></details>`;
- if(settingsTab==='page')html=`<p class="appearance-section-note">Поля и отступы страницы</p>${rangeControl('margin')}${rangeControl('topInset')}${rangeControl('bottomInset')}<p class="small-copy muted">Поля можно уменьшить до нуля. Для крайних строк автоматически сохраняется минимальный безопасный запас, чтобы буквы не обрезались.</p>`;
+ if(settingsTab==='page')html=`<p class="appearance-section-note">Поля и отступы страницы</p>${rangeControl('margin')}${rangeControl('topInset')}${rangeControl('bottomInset')}<p class="small-copy muted">Поля можно уменьшить до нуля. Для крайних строк автоматически сохраняется минимальный безопасный запас, чтобы буквы не обрезались.</p><button class="button" id="toggle-reading-mode">${scrollReader?'Вернуться к страницам':'Непрерывная прокрутка'}</button>`;
  if(settingsTab==='themes')html=`<p class="appearance-section-note">Цвет страницы и текста</p><div class="theme-options">${[['paper','Бумага'],['white','Светлая'],['night','Ночная'],['oled','Чёрная'],['auto','Авто']].map(([key,label])=>`<button class="theme-option" data-theme-choice="${key}" aria-pressed="${settings.theme===key}"><span class="theme-sample ${key}">Aa</span><span>${label}</span>${settings.theme===key?icon('check'):''}</button>`).join('')}</div><p class="small-copy muted">Тема меняет фон страницы и интерфейса. Положение в книге сохраняется.</p>`;
  openSheet('Оформление',tabs+`<div class="settings-body">${html}</div><div class="settings-bottom"><span>Изменения видны сразу</span><button id="reset-settings" class="text-button">Сбросить</button></div>`);
  const sheet=document.querySelector('#sheet');sheet.classList.add('appearance-sheet');
@@ -442,6 +482,7 @@ function showSettings(){
  for(const [id,key] of [['font-select','font'],['align-select','align']]){const e=document.getElementById(id);if(e){e.value=settings[key];e.onchange=()=>change(key,e.value);}}
  for(const [id,key] of [['hyphens-check','hyphens']]){const e=document.getElementById(id);if(e)e.onchange=()=>change(key,e.checked);}
  document.querySelectorAll('[data-theme-choice]').forEach(b=>b.onclick=()=>{settings.theme=b.dataset.themeChoice;theme();saveSettings();showSettings();});
+ document.querySelector('#toggle-reading-mode')?.addEventListener('click',()=>{preferScroll=!scrollReader;closeSheet();scheduleLayout();});
  document.querySelector('#reset-settings').onclick=()=>{settings={...defaults};theme();saveSettings();showSettings();layout();};
 }
 
@@ -473,6 +514,7 @@ function renderNotesOnPage(page){
  }
 }
 function refreshNotesOnPage(){
+ if(scrollReader){scrollReader.refreshMarkup();return;}
  for(const node of pageNodes){if(node?.dataset.ready==='yes'){node.dataset.ready='';node.replaceChildren();}}
  hydrateAround(pageIndex);
 }
