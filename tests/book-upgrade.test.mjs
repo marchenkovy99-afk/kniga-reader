@@ -45,3 +45,12 @@ test('stored TXT at current presentation version repairs source newlines without
  assert.equal(await upgradeBookPresentation(book,{saveBook:async()=>writes++}),false);
  assert.equal(writes,1,'repaired TXT does not reimport or write again');
 });
+
+test('legacy word joins are detected even when all non-whitespace characters match',async()=>{
+ const b={id:'title',fileName:'title.fb2',original:strToU8('<FictionBook><body><title><emphasis>Два</emphasis> <strong>слова</strong></title></body></FictionBook>').buffer,presentationVersion:1,sourceAuditVersion:1,sourceIntegrity:'verified',blocks:[{id:'b0',type:'h2',text:'Дваслова',html:'Дваслова',sourceId:null}],progress:{anchor:{block:0,offset:3},annotations:[]}};
+ const old=structuredClone(b);
+ assert.equal(await upgradeBookPresentation(b,{saveBook:async()=>{}}),false);
+ assert.equal(b.sourceIntegrity,'different');
+ assert.deepEqual(b.blocks,old.blocks);
+ assert.deepEqual(b.progress,old.progress);
+});

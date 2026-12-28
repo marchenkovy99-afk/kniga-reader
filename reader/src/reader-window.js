@@ -27,6 +27,9 @@ export function readerPaintHeight(win,doc){
  const layout=css>0?css:client>0?client:inner;
  const visual=Number(win.visualViewport?.height)||Math.min(inner,layout);
  const installed=win.navigator?.standalone===true||win.matchMedia?.('(display-mode: standalone)')?.matches===true;
+ // Android foldable PWAs must honor the actual visual viewport, even if a
+ // transient layout height remains larger after folding or rotation.
+ const android=/\bAndroid\b/i.test(win.navigator?.userAgent||'');
  const focused=doc.activeElement;
  const editable=Boolean(focused?.isContentEditable||['INPUT','TEXTAREA','SELECT'].includes(focused?.tagName));
  const zoomed=(Number(win.visualViewport?.scale)||1)>1.05;
@@ -34,7 +37,7 @@ export function readerPaintHeight(win,doc){
  // CSS viewport can be taller than both iOS JS-reported heights in a Home
  // Screen app. Its clientHeight is paintable; physical screen.height is not.
  // In browser tabs, zoom and keyboard modes use the most conservative bound.
- return Math.max(0,installed&&!editable&&!zoomed&&!keyboardLikely?layout:Math.min(inner,layout,visual));
+ return Math.max(0,installed&&!android&&!editable&&!zoomed&&!keyboardLikely?layout:Math.min(inner,layout,visual));
 }
 /** Resize before painting, so a stale page is never displayed clipped. */
 export function trackReaderWindow(win,doc,onResize=()=>{}){

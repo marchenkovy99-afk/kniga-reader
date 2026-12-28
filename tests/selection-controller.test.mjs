@@ -10,3 +10,8 @@ test('word boundaries handle hyphens, whitespace and final characters',()=>{
  assert.deepEqual(wordBounds('  мир',5),{start:2,end:5});
  assert.equal(wordBounds('   ',1),null);
 });
+
+test('word selection retains decomposed Unicode combining marks',()=>{
+ const text='подъе\u0308м рядом';
+ assert.deepEqual(wordBounds(text,5),{start:0,end:7});
+});

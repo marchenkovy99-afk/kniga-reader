@@ -4,7 +4,7 @@ import {createTextLayoutEngine,checkCancelled} from './text-layout-engine.js';
 import {assertPageIntegrity} from './page-integrity.js';
 import {russianHyphenOffsets} from './hyphenation.js';
 
-export const DOM_ENGINE_VERSION=1;
+export const DOM_ENGINE_VERSION=2;
 const fail=(details)=>{console.error('DOM_PAGINATION_FIT',details);throw Error('Этот блок не помещается на странице. Уменьшите размер шрифта или поля. Исходная книга сохранена.');};
 async function legalBreaks(block,hyphens,yieldWork){
  const breaks=new Map([[block.text.length,false]]),boundaries=new Set(blockBoundaries(block));
@@ -14,6 +14,11 @@ async function legalBreaks(block,hyphens,yieldWork){
   for(const word of block.text.matchAll(/[А-ЯЁа-яё]+/gu)){for(const cut of russianHyphenOffsets(word[0]))if(boundaries.has(word.index+cut))breaks.set(word.index+cut,true);if(++work%256===0)await yieldWork();}
  }
  return [...breaks].map(([to,hyphen])=>({to,hyphen})).sort((a,b)=>a.to-b.to);
+}
+function complexTable(html){
+ if(!/<table\b/i.test(html))return false;
+ const root=document.createElement('div');root.innerHTML=html;
+ return [...root.querySelectorAll('tr')].some(row=>row.cells.length>1||[...row.cells].some(cell=>cell.colSpan>1||cell.rowSpan!==1));
 }
 function rightmost(values,offset){let low=0,high=values.length;while(low<high){const mid=(low+high)>>>1;if(values[mid]<=offset)low=mid+1;else high=mid;}return low;}
 
@@ -77,11 +82,12 @@ export async function paginateDOM(blocks,{width,height,settings,signal,onProgres
    const block=model.blocks[i],length=block.text.length;let from=0;
    await prepareBlockBoundaries(block,{signal,yieldWork});
    if(block.type==='h2'&&parts.length)await flush('chapter-start');
-   // Tables and illustrations alongside prose have splittable source text.
-   // The previous blanket restriction rejected whole books unnecessarily.
-   const indivisible=!length;
+   // A multidimensional table must never be split through a cell: confusing
+   // row/column associations is worse than using continuous reading. Simple
+   // one-column lists still paginate exactly as before.
+   const indivisible=!length||complexTable(block.html);
    if(indivisible){
-    const next=model.blocks[i+1],isImage=/<img\b/i.test(block.html);
+    const next=model.blocks[i+1],isImage=!length&&/<img\b/i.test(block.html);
     if(isImage&&next?.presentation.role==='caption'){
      await prepareBlockBoundaries(next,{signal,yieldWork});
      const caption=part(i+1,0,next.text.length);layout.place([caption]);

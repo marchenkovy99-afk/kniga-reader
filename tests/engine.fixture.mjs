@@ -72,6 +72,18 @@ await run('Long tables paginate without losing cell text',async()=>{
  for(const page of pages){const el=mounted(page,options);check(visibleContentFits(el),'Table is clipped');restored+=el.textContent;el.remove();}
  check(restored===text,'Table text changed or disappeared');return {pages:pages.length,sourceCharacters:restored.length};
 });
+await run('Complex tables stay whole or explicitly request continuous reading',async()=>{
+ const html='<table><caption>Таблица</caption><tbody><tr><th colspan="2">Общее</th></tr><tr><td>А</td><td>Б</td></tr></tbody></table>';
+ const blocks=[{type:'table',html,text:'ТаблицаОбщееАБ'}];
+ const pages=await paginate(blocks,{width:500,height:600,settings});
+ check(pages.length===1,'small complex table must remain whole');
+ const el=mounted(pages[0],{width:500,height:600,settings});
+ check(el.querySelector('th').colSpan===2&&visibleContentFits(el),'table layout or spans lost');el.remove();
+ const rows=Array.from({length:35},(_,i)=>'<tr><td>Строка '+i+'</td><td>Значение '+i+'</td></tr>');
+ const large={type:'table',html:'<table>'+rows.join('')+'</table>',text:Array.from({length:35},(_,i)=>'Строка '+i+'Значение '+i).join('')};
+ let refused=false;try{await paginate([large],{width:320,height:260,settings:{...settings,fontSize:48}});}catch(e){refused=/не помещается/.test(e.message);}
+ check(refused,'oversized complex table must never split across unrelated cells');return {whole:true,needsScroll:true};
+});
 await run('Mixed image and prose paginate without cropping or duplicating content',async()=>{
  const image='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==';
  const before='Перед рисунком. '+prose.repeat(5),after='После рисунка. '+prose.repeat(12);

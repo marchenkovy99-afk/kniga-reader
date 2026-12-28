@@ -76,3 +76,9 @@ test('CSS media viewport prevents overshooting a genuinely smaller standalone sc
  trackReaderWindow(win,doc);
  assert.equal(actual,'803px','real CSS viewport shrink must cap the readable page');
 });
+
+test('Android standalone foldable honors a genuinely shorter visual viewport',()=>{
+ const win={navigator:{userAgent:'Mozilla/5.0 (Linux; Android 17)',standalone:true},innerWidth:390,innerHeight:790,visualViewport:{height:704,scale:1}};
+ const doc={documentElement:{clientHeight:790}};
+ assert.equal(readerWindow.readerPaintHeight(win,doc),704);
+});

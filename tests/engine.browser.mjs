@@ -13,7 +13,7 @@ const root=fileURLToPath(new URL('../',import.meta.url)),out=await mkdtemp(join(
 await cp(join(root,'docs'),join(out,'kniga-reader'),{recursive:true});
 const index=join(out,'kniga-reader/index.html');
 await writeFile(index,(await readFile(index,'utf8')).replace(/connect-src[^;\"]*/g,"connect-src 'none'"));
-for(const name of ['engine','engine-performance','reading-insets'])execFileSync(process.execPath,[join(root,'tests/build-engine-fixture.mjs'),name,join(out,`${name}.html`)],{cwd:root});
+for(const name of ['engine','engine-performance','reading-insets','fold-source-integrity'])execFileSync(process.execPath,[join(root,'tests/build-engine-fixture.mjs'),name,join(out,`${name}.html`)],{cwd:root});
 execFileSync(process.execPath,[join(root,'tests/build-rendered-reader-fixture.mjs'),join(out,'reader.html')],{cwd:root});
 const server=createServer(async(req,res)=>{
  try{
@@ -29,11 +29,11 @@ const base=`http://127.0.0.1:${server.address().port}`;
 await mkdir(join(root,'test-results/engine'),{recursive:true});
 try{
  for(const browserName of (process.env.ENGINE_BROWSERS||'chromium,webkit').split(',')){
-  const browser=await playwright[browserName].launch({headless:true});
+  const browser=await playwright[browserName].launch({headless:true,...(browserName==='chromium'&&process.env.CHROMIUM_EXECUTABLE?{executablePath:process.env.CHROMIUM_EXECUTABLE}:{})});
   try{
    const context=await browser.newContext({viewport:{width:1200,height:1000},serviceWorkers:'block'});
    await context.route('**/*.supabase.co/**',route=>route.abort());
-   for(const fixture of ['engine','reader','engine-performance','reading-insets']){
+   for(const fixture of ['engine','reader','engine-performance','reading-insets','fold-source-integrity']){
     const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
     await page.goto(`${base}/${fixture}.html`);
     await page.waitForFunction(()=>['pass','fail'].includes(document.body.dataset.result),null,{timeout:180000});
@@ -52,7 +52,6 @@ try{
      await offline.route('**/*.supabase.co/**',route=>route.abort());
      const page=await offline.newPage();await page.goto(`${base}/kniga-reader/`);
      await page.waitForFunction(()=>Boolean(navigator.serviceWorker.controller),null,{timeout:60000});
-     await page.reload();
      await page.waitForFunction(async()=>{const script=document.querySelector('script[type="module"][src]')?.src,css=document.querySelector('link[rel="stylesheet"]')?.href;return script&&css&&Boolean(await caches.match(script))&&Boolean(await caches.match(css));});
      await page.locator('[data-book="sample"]').click();
      await page.waitForFunction(()=>document.querySelector('#book-stage')?.dataset.paginationComplete==='true');
@@ -61,10 +60,11 @@ try{
      await page.locator('[data-book="sample"]').click();
      await page.waitForFunction(()=>document.querySelector('#book-stage')?.dataset.layoutState==='ready'&&document.querySelector('#book-stage')?.dataset.paginationComplete==='true');
      assert.equal(await page.locator('.book-page[aria-hidden="false"] .book-text').textContent(),expected,'offline reopen changed source text');
-     await writeFile(join(root,'test-results/engine/chromium-offline.json'),JSON.stringify({offlineShell:true,persistedBook:true,identicalSourcePage:true}));
+     await writeFile(join(root,'test-results/engine/chromium-offline.json'),JSON.stringify({offlineShell:true,firstVisitNoOnlineReload:true,persistedBook:true,identicalSourcePage:true}));
      console.log('chromium/offline: PASS');
     }finally{await offline.close();}
    }
   }finally{await browser.close();}
  }
 }finally{server.close();}
+if((process.env.ENGINE_BROWSERS||'chromium,webkit').split(',').includes('chromium'))for(const test of ['fold-scroll','fold-usability','deep-reader-ui','backup-library-notes','reader-selection'])execFileSync(process.execPath,[join(root,`tests/${test}.browser.mjs`)],{cwd:root,stdio:'inherit'});

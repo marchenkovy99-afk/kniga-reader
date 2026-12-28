@@ -1,8 +1,9 @@
 import {sha256} from 'js-sha256';
 
 // Bump when pagination markup or the book-text layout CSS changes.
-const VERSION=19;
-const typography=['font','fontSize','lineHeight','margin','paragraphGap','indent','letterSpacing','align','hyphens'];
+const VERSION=21;
+const MAX_PERSISTED_PAGES=2001;
+const typography=['font','fontSize','lineHeight','margin','topInset','bottomInset','paragraphGap','indent','letterSpacing','align','hyphens'];
 const sourceHashes=new WeakMap();
 function signature({bookId,blocks,width,height,settings,environment='',engine='dom'}){
  let source=sourceHashes.get(blocks);
@@ -13,7 +14,8 @@ const storageKey=id=>'pagination-cache:'+id;
 function checkAbort(signal){if(signal?.aborted)throw new DOMException('Cancelled','AbortError');}
 function validPages(pages,blocks){
  const validAnchor=a=>a&&Number.isInteger(a.block)&&a.block>=0&&a.block<blocks.length&&Number.isInteger(a.offset)&&a.offset>=0&&a.offset<=blocks[a.block].text.length;
- if(!Array.isArray(pages)||!pages.length||pages.length>2001||!pages.every(p=>typeof p?.html==='string'&&p.html.trim()&&validAnchor(p.start)&&validAnchor(p.end)))return false;
+ const maxSourcePages=blocks.reduce((sum,block)=>sum+Math.max(1,block.text.length),0);
+ if(!Array.isArray(pages)||!pages.length||pages.length>maxSourcePages||!pages.every(p=>typeof p?.html==='string'&&p.html.trim()&&validAnchor(p.start)&&validAnchor(p.end)))return false;
  if(pages[0].start.block!==0||pages[0].start.offset!==0)return false;
  const end=pages.at(-1).end;
  if(end.block!==blocks.length-1||end.offset!==blocks.at(-1).text.length)return false;
@@ -53,6 +55,9 @@ export function createPaginationCache({storage,paginate,onStorageError=()=>{},va
   // The engine may fail or be interrupted before producing a complete book.
   // Reject that output before exposing it as a complete cache entry.
   if(!verified(blocks,pages))throw Error('Не пройдена проверка целостности страниц. Исходная книга сохранена.');
+  // A persistence budget is not a reading limit. Very long books remain
+  // readable and fully validated, but do not fill local storage with huge caches.
+  if(pages.length>MAX_PERSISTED_PAGES){checkAbort(signal);return pages;}
   // Serialize read/merge/write so rapid typography changes keep both layouts.
   const write=writes.then(async()=>{
    checkAbort(signal);const previous=await read(bookId);checkAbort(signal);

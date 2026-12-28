@@ -4,19 +4,21 @@ import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 import {createAccountState} from '../reader/src/account-state.js';
 import {createAppearanceWriter} from '../reader/src/appearance-writer.js';
+import {BACKUP_VERSION,MAX_BACKUP_SIZE,MAX_BACKUP_BOOKS,coordinateSignature,validateBackup,mergeBackupProgress,backupAppearance} from '../reader/src/backup.js';
+import {bookAppearanceKey} from '../reader/src/sync-model.js';
 const source=readFileSync(new URL('../reader/src/main.js',import.meta.url),'utf8');
 function harness(){
  const prefs=new Map(),savedBooks=[],queued=[],messages=[];
  const store={getPreference:async k=>prefs.get(k),setPreference:async(k,v)=>prefs.set(k,structuredClone(v))};
  const accounts=createAccountState(store);
- const context={localOwner:'a',books:[],allBooks:[],settings:{fontSize:22},globalSettings:{fontSize:22},settingsUpdatedAt:0,appearanceWriters:new Map(),appearanceTail:Promise.resolve(),createAppearanceWriter,
+ const context={BACKUP_VERSION,MAX_BACKUP_SIZE,MAX_BACKUP_BOOKS,coordinateSignature,validateBackup,mergeBackupProgress,backupAppearance,bookAppearanceKey,busy:false,closeSheet(){},openSheet(){},esc:String,localOwner:'a',books:[],allBooks:[],settings:{fontSize:22},globalSettings:{fontSize:22},settingsUpdatedAt:0,appearanceWriters:new Map(),appearanceTail:Promise.resolve(),createAppearanceWriter,
   localState:owner=>accounts.forOwner(owner===undefined?context.localOwner:owner),
-  base64ToFile:()=>new Uint8Array([1,2,3]),sha256:()=> 'book',importBook:async()=>({blocks:[],warnings:[]}),rememberBookOwner:()=>{},restoreSettings:x=>({...x}),
+  base64ToFile:()=>new Uint8Array([1,2,3]),sha256:()=> 'book',importBook:async()=>({blocks:[{text:'A private note'}],warnings:[]}),rememberBookOwner:()=>{},restoreSettings:x=>({...x}),
   shelfState:{restore:async b=>savedBooks.push(b)},library:async()=>{},cloud:{queue:(...x)=>queued.push(x),sync:()=>{}},message:x=>messages.push(x),document:{querySelector:()=>null}};
  vm.createContext(context);
  vm.runInContext(source.slice(source.indexOf('function writeAppearance('),source.indexOf('const readingFullscreen=')),context);
  vm.runInContext(source.slice(source.indexOf('async function restoreBackup('),source.indexOf('\nconst reduced=')),context);
- const data={format:'kniga-backup',version:2,books:[{name:'a.txt',file:'AQID',progress:{annotations:[{note:'A private'}]}}],settings:{fontSize:39}};
+ const data={format:'kniga-backup',version:2,books:[{name:'a.txt',file:'AQID',progress:{annotations:[{id:'one',start:{block:0,offset:0},end:{block:0,offset:1},text:'A',note:'A private'}],updatedAt:10}}],settings:{fontSize:39}};
  const file={size:100,text:async()=>JSON.stringify(data)};
  return {context,store,prefs,savedBooks,queued,messages,file,data};
 }

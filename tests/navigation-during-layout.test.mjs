@@ -6,7 +6,7 @@ const reader=readFileSync(new URL('../reader/src/main.js',import.meta.url),'utf8
 const jump=reader.slice(reader.indexOf('function jump('),reader.indexOf('function toggleBookmark('));
 test('chapter/search jumps queue the requested source anchor during repagination without saving an unseen page',()=>{
  let layouts=0,saves=0,turns=0;
- const context={current:{id:'book'},pages:[{}],pendingJump:null,anchor:{block:0,offset:4},
+ const context={current:{id:'book'},scrollReader:null,pages:[{}],pendingJump:null,anchor:{block:0,offset:4},
   document:{querySelector:()=>({dataset:{layoutState:'pending'}})},closeSheet(){},
   scheduleLayout(){layouts++;},scheduleSave(){saves++;},updateProgress(){},goPage(){turns++;},pageForAnchor(){return 0;}};
  vm.createContext(context);vm.runInContext(jump,context);

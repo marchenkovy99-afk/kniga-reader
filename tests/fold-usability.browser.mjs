@@ -1,0 +1,76 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {fileURLToPath} from 'node:url';
+const {chromium}=await import(process.env.PLAYWRIGHT_MODULE||'playwright');
+const browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_EXECUTABLE});
+const root=fileURLToPath(new URL('../docs/',import.meta.url));
+const checks=[],errors=[];
+const check=(condition,label)=>{checks.push({condition:!!condition,label});console.log(condition?'PASS':'FAIL',label);};
+try{
+ const page=await browser.newPage({viewport:{width:390,height:790},hasTouch:true,serviceWorkers:'block'});
+ page.on('pageerror',e=>errors.push(e.message));
+ await page.addInitScript(()=>Object.defineProperty(document,'fullscreenEnabled',{value:false}));
+ await page.route('https://reader.test/**',r=>{const path=new URL(r.request().url()).pathname.replace(/^\/kniga-reader\//,'')||'index.html';try{return r.fulfill({body:readFileSync(root+path),contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'});}catch{return r.fulfill({status:404,body:''});}});
+ await page.route('**/*.supabase.co/**',r=>r.fulfill({status:401,contentType:'application/json',body:'{"message":"guest"}'}));
+ await page.goto('https://reader.test/kniga-reader/?reading=scroll');
+ await page.locator('#file-input').waitFor({state:'attached'});
+ const inputs=['Длинная книга','Вторая книга'].map(title=>({name:title+'.fb2',mimeType:'application/xml',buffer:Buffer.from('<FictionBook><description><title-info><book-title>'+title+'</book-title></title-info></description><body><section><title><p>Начало</p></title>'+Array.from({length:22},(_,i)=>'<p>Абзац '+i+'. '+('Сохраняем каждое слово в исходном тексте. '.repeat(7))+'</p>').join('')+'<p>Последняя строка книги.</p></section></body></FictionBook>')}));
+ await page.locator('#file-input').setInputFiles(inputs);
+ await page.waitForFunction(()=>document.querySelectorAll('.book-card').length===3);
+ const total=await page.locator('.book-card').count();
+ await page.locator('#toggle-library-search').click();
+ await page.locator('#library-search').fill('Длинная');
+ check(await page.locator('.book-card').count()===1,'search narrows shelf');
+ await page.locator('#toggle-library-search').click();
+ check(await page.locator('.book-card').count()===total,'closing search clears hidden filter');
+ await page.locator('#nav-library').click();
+ check(await page.locator('#library-search').inputValue()==='','reset shelf clears search value');
+ await page.getByRole('button',{name:'О книге Длинная книга'}).click();
+ await page.locator('#book-status').selectOption('planned');
+ await page.waitForTimeout(300);
+ await page.locator('#close-sheet').click();
+ check((await page.locator('.book-card').filter({hasText:'Длинная книга'}).innerText()).includes('Хочу прочитать'),'metadata immediately updates shelf');
+ const planned=page.locator('[data-library-status="planned"]');
+ check(await planned.count()===1,'planned status is available as shelf filter');
+ if(await planned.count()){
+  await planned.click();
+  check(await page.locator('.book-card').count()===1,'planned filter matches only planned books');
+  await page.getByRole('button',{name:'О книге Длинная книга'}).click();
+  await page.locator('#book-status').selectOption('reading');
+  await page.waitForTimeout(300);await page.locator('#close-sheet').click();
+  check(await page.locator('.book-card').count()===0,'changed status removes book from active filter');
+ }
+ await page.locator('#nav-library').click();
+ await page.locator('#view-list').click();
+ await page.reload();await page.locator('.book-card').first().waitFor();
+ check(await page.locator('#book-grid').evaluate(e=>e.classList.contains('list-view')),'shelf view persists across reload');
+ await page.locator('#view-grid').click();
+ for(const [w,h] of [[390,790],[790,390],[688,856],[856,688],[320,640]]){
+  await page.setViewportSize({width:w,height:h});
+  await page.waitForTimeout(220);
+  const geom=await page.evaluate(()=>{const n=document.querySelector('.library-nav').getBoundingClientRect(),b=document.querySelector('.book-open').getBoundingClientRect();return {nav:n.bottom,book:b.top,tabs:document.querySelector('.status-tabs').scrollWidth,tabW:document.querySelector('.status-tabs').clientWidth,doc:document.documentElement.scrollWidth};});
+  check(geom.doc===w&&Math.abs(geom.nav-h)<=1,`navigation and shelf fit ${w}×${h}`);
+  if(h===390)check(geom.book<170,'landscape: books start in upper half of the viewport');
+ }
+ await page.setViewportSize({width:390,height:790});
+ await page.locator('[data-library-status="reading"]').click();
+ await page.getByRole('button',{name:'Открыть книгу Вторая книга'}).click();
+ await page.waitForFunction(()=>document.querySelector('#book-stage')?.dataset.readingMode==='scroll'&&document.querySelector('#book-stage')?.dataset.layoutState==='ready');
+ await page.locator('.reading-scroll').evaluate(e=>{e.scrollTop=e.scrollHeight*.35;});
+ await page.waitForTimeout(500);
+ await page.locator('.reader').evaluate(e=>e.classList.remove('chrome-hidden'));
+ await page.locator('#appearance').click();
+ check((await page.locator('.appearance-position').textContent()).includes('Прокрутка'),'scroll appearance shows real reading mode, not fictitious pages');
+ await page.setViewportSize({width:790,height:390});await page.waitForTimeout(250);
+ const panel=await page.locator('#sheet').boundingBox();
+ check(panel.height>300,'landscape appearance uses most available height');
+ await page.locator('[data-tab="themes"]').click();await page.locator('[data-theme-choice="night"]').click();
+ await page.locator('#close-sheet').click();
+ await page.locator('.reader').evaluate(e=>e.classList.remove('chrome-hidden'));
+ await page.locator('#to-library').click();await page.locator('#book-grid').waitFor();
+ check(await page.locator('[data-library-status="reading"]').getAttribute('aria-pressed')==='true','shelf filter survives returning from reader');
+ check(/\d+% прочитано/.test(await page.locator('#continue-slot').innerText())&&!(await page.locator('#continue-slot').innerText()).includes('из '),'scroll mode presents actual source progress, not fictitious page count');
+ assert.deepEqual(errors,[],'no unhandled UI errors');
+ assert.ok(checks.every(c=>c.condition),checks.filter(c=>!c.condition).map(c=>c.label).join('; '));
+ console.log(`PASS: ${checks.length} Fold usability checks.`);
+}finally{await browser.close();}

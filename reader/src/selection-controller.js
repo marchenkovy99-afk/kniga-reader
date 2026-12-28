@@ -1,6 +1,6 @@
 /** Word-level mobile selection independent of iOS's native edit menu. */
 export function wordBounds(text,offset){
- const words=[...text.matchAll(/[\p{L}\p{N}]+(?:[-’'][\p{L}\p{N}]+)*/gu)];
+ const words=[...text.matchAll(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*(?:[-’'][\p{L}\p{N}][\p{L}\p{N}\p{M}]*)*/gu)];
  if(!words.length)return null;
  const at=Math.max(0,Math.min(offset,text.length));
  const word=words.find(w=>w.index<=at&&w.index+w[0].length>=at)||words.find(w=>w.index>at)||words.at(-1);
@@ -92,6 +92,8 @@ export function createBookSelection(stage,{onSelect,onDismiss=()=>{}}){
  document.addEventListener('pointerup',finish,{capture:true,signal});
  document.addEventListener('pointercancel',event=>{if(gesture?.id!==event.pointerId)return;clearTimeout(timer);gesture=null;if(range)draw(true);swallow=false;},{capture:true,signal});
  document.addEventListener('click',event=>{if(range&&stage.contains(event.target)){event.preventDefault();event.stopPropagation();}},{capture:true,signal});
+ // Selection overlays are viewport-relative and must not survive a content scroll.
+ stage.addEventListener('scroll',()=>{if(range)clear();},{capture:true,passive:true,signal});
  stage.addEventListener('contextmenu',event=>{if(coarse&&event.target.closest?.('.book-text'))event.preventDefault();},{signal});
  window.addEventListener('resize',()=>{if(range)draw(true);},{signal});
  return {get active(){return !!range||swallow||gesture?.kind==='select'||gesture?.kind==='handle';},clear,destroy(){clear();events.abort();stage.classList.remove('custom-selection');}};
