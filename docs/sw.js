@@ -1,6 +1,6 @@
 const BASE=new URL('./',self.registration.scope);
 // The build replaces all markers with the exact emitted release.
-const BUILD_ID="f8985e0dd8a3123ff1af";
+const BUILD_ID="c056243d80bff5dd712f";
 const BUILD_ASSETS=["assets/index-DJKYwVk3.js","assets/index-MzLx0qMQ.css","assets/legacy-pagination-C5OUKI-k.js","index.html"];
 const INDEX_HASH="4b4418024017abb762c71c0e6d7e344b3804d2e8a10b75a2f9c9051f053192fd";
 const PREFIX='kniga-release:'+encodeURIComponent(BASE.pathname)+':';
