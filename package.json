@@ -13,7 +13,8 @@
     "build:reader": "vite build --config reader/vite.config.js",
     "test": "node --test tests/*.test.mjs",
     "check": "node --check reader/src/main.js && node --check reader/src/importer.js && node --check reader/src/pagination.js && node --check reader/src/cloud.js && tsc --noEmit",
-    "build:pages": "vite build --config reader/vite.config.js --mode pages"
+    "build:pages": "vite build --config reader/vite.config.js --mode pages",
+    "build:portable": "vite build --config reader/vite.config.js --mode portable"
   },
   "dependencies": {
     "@gullabs/flipbook-core": "3.2.2",

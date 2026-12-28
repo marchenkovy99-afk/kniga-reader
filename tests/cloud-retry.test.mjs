@@ -8,7 +8,7 @@ import {createShelfState} from '../reader/src/shelf-state.js';
 import {pendingForAccount,bookAppearanceKey,latestBookAppearance,latestReadingSettings,resolveReadingAppearance} from '../reader/src/sync-model.js';
 
 const original=readFileSync(new URL('../reader/src/cloud.js',import.meta.url),'utf8');
-function harness({preferences={},session={},api=null,bookList=[],callbacks={}}={}){
+function harness({preferences={},session={},api=null,bookList=[],callbacks={},mode='pages'}={}){
  const prefs=new Map(Object.entries(preferences)),tabs=new Map(Object.entries(session)),timers=new Map(),delays=[];
  let timerIndex=0,fetchCount=0,uploads=[],bookWrites=[];
  const storage={
@@ -35,7 +35,7 @@ function harness({preferences={},session={},api=null,bookList=[],callbacks={}}={
    setTimeout:(fn,delay)=>{delays.push(delay);const id=++timerIndex;timers.set(id,fn);return id;},
    clearTimeout:id=>timers.delete(id)};
  let code=original.replace(/^import .*?;\s*$/gm,'')
-   .replaceAll("import.meta.env.MODE==='pages'","true")
+   .replaceAll('import.meta.env?.MODE',JSON.stringify(mode))
    .replace('export class CloudSync','class CloudSync');
  code+='\nglobalThis.ReaderCloud=CloudSync;';
  vm.runInNewContext(code,context);
@@ -265,4 +265,11 @@ test('oversized notes remain queued locally without blocking other reading state
  assert.ok(h.cloud.pending[bookKey]);assert.equal(h.cloud.pending[otherKey],undefined);
  assert.ok(h.uploads.some(x=>x.key===otherKey));assert.ok(!h.uploads.some(x=>x.key===bookKey));
  assert.equal(h.cloud.oversized,1);assert.match(h.cloud.status,/не помещается/);
+});
+
+test('portable static builds use exactly the same cloud transport as Pages builds',async()=>{
+ const h=harness({mode:'portable'});
+ await h.cloud.init();
+ assert.equal(h.cloud.user.id,'owner-1');
+ assert.ok(h.fetchCount>=1);
 });

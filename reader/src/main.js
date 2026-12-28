@@ -30,6 +30,7 @@ import {createAppearanceWriter} from './appearance-writer.js';
 import {createPaginationCache} from './pagination-cache.js';
 import {BACKUP_VERSION,MAX_BACKUP_SIZE,MAX_BACKUP_BOOKS,coordinateSignature,validateBackup,mergeBackupProgress,backupAppearance,validSourceAnchor} from './backup.js';
 const app=document.querySelector('#app');
+const staticBuild=['pages','portable'].includes(import.meta.env.MODE);
 const paths={grid:'M3 3h7v7H3V3Zm11 0h7v7h-7V3ZM3 14h7v7H3v-7Zm11 0h7v7h-7v-7Z',user:'M20 21v-2a7 7 0 0 0-14 0v2M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z',moon:'M20.985 12.486a9 9 0 1 1-9.47-9.47c.405-.031.641.446.393.768a7 7 0 0 0 8.309 8.309c.322-.248.799-.012.768.393Z',cloud:'M7 18a5 5 0 0 1-.7-9.95A6 6 0 0 1 18 7a5.5 5.5 0 0 1 0 11H7Z',book:'M4 4h6a4 4 0 0 1 4 4v13a5 5 0 0 0-5-3H4V4Zm16 0h-6a4 4 0 0 0-4 4v13a5 5 0 0 1 5-3h5V4Z',plus:'M12 5v14M5 12h14',back:'m14 5-7 7 7 7',next:'m10 5 7 7-7 7',bookmark:'M6 3h12v18l-6-4-6 4V3Z',search:'M21 21l-5-5M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z',list:'M9 5h12M9 12h12M9 19h12M3 5h1M3 12h1M3 19h1',close:'m6 6 12 12M6 18 18 6',sun:'M12 3v2M12 19v2M3 12h2M19 12h2M5.64 5.64l1.42 1.42M16.94 16.94l1.42 1.42M5.64 18.36l1.42-1.42M16.94 7.06l1.42-1.42M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z',sort:'M4 7h16M7 12h10M10 17h4',more:'M5 12h.01M12 12h.01M19 12h.01',download:'M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5',check:'m5 12 4 4 10-10',upload:'M12 16V3m-5 5 5-5 5 5M4 16v5h16v-5'};
 const icon=(name,cls='')=>`<svg class="icon ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[name]||paths.book}"/></svg>`;
 const button=(name,label,id,extra='')=>`<button class="icon-button" id="${id}" aria-label="${label}" title="${label}" ${extra}>${icon(name)}</button>`;
@@ -191,7 +192,7 @@ async function library(){
  document.querySelectorAll('.import-button').forEach(b=>b.onclick=()=>document.querySelector('#file-input').click());
  document.querySelector('#file-input').onchange=e=>handleFiles(e.target.files);document.querySelector('#backup-file').onchange=e=>restoreBackup(e.target.files[0]);
 }
-function showAbout(){openSheet('О читалке',`<div class="prose"><p>Читалка для ваших FB2, FB2.zip, EPUB без DRM и TXT. Файл книги, настройки и место чтения сохраняются на этом устройстве. При включённом облаке они доступны и на других устройствах.</p><p>При очистке данных браузера библиотека удалится. Исходный файл можно скачать в меню книги. ${import.meta.env.MODE==='pages'?'Для синхронизации войдите в облако по почте и паролю.':'Облачная синхронизация доступна после входа через ChatGPT.'} Книги и прогресс привязаны к вашей учётной записи.</p><p>Формат PDF и EPUB с фиксированной вёрсткой пока не поддерживаются. Шрифт, размер, интервалы и поля определяются вашими настройками. Оформление цитат, эпиграфов, стихов и подписей сохраняется, когда оно распознано в файле.</p><p>Лимиты черновика: файл 20 МБ, распаковка 60 МБ, 2 млн символов. Неподдерживаемые файлы отклоняются целиком.</p></div>`);
+function showAbout(){openSheet('О читалке',`<div class="prose"><p>Читалка для ваших FB2, FB2.zip, EPUB без DRM и TXT. Файл книги, настройки и место чтения сохраняются на этом устройстве. При включённом облаке они доступны и на других устройствах.</p><p>При очистке данных браузера библиотека удалится. Исходный файл можно скачать в меню книги. ${staticBuild?'Для синхронизации войдите в облако по почте и паролю.':'Облачная синхронизация доступна после входа через ChatGPT.'} Книги и прогресс привязаны к вашей учётной записи.</p><p>Формат PDF и EPUB с фиксированной вёрсткой пока не поддерживаются. Шрифт, размер, интервалы и поля определяются вашими настройками. Оформление цитат, эпиграфов, стихов и подписей сохраняется, когда оно распознано в файле.</p><p>Лимиты черновика: файл 20 МБ, распаковка 60 МБ, 2 млн символов. Неподдерживаемые файлы отклоняются целиком.</p></div>`);
 }
 // The shelf is shared by devices with different font sizes and screen geometry.
 // Report source progress, not the page count of an unrelated cached layout.
@@ -742,7 +743,7 @@ function updateCloudStatus(){const el=document.querySelector('#cloud-status');if
 function showCloud(){
 
 
- if(import.meta.env.MODE==='pages'&&!cloud?.user){
+ if(staticBuild&&!cloud?.user){
   openSheet('Ваше облако',`<div class="prose"><p>Войдите под одной учётной записью на всех устройствах. Книги, закладки, оформление и место чтения сохраняются в вашем личном облаке.</p><form id="cloud-login" class="cloud-login"><label>Электронная почта<input type="email" id="cloud-email" autocomplete="username" required></label><label>Пароль<input type="password" id="cloud-password" autocomplete="current-password" minlength="8" required></label><p id="cloud-feedback" role="status" aria-live="polite"></p><button class="button primary" type="submit">Войти</button><button class="button secondary" type="button" id="cloud-signup">Создать аккаунт</button></form><p class="small-copy muted">Книги доступны только вам. На другом устройстве войдите с той же почтой и паролем.</p></div>`);
   const form=document.querySelector('#cloud-login');
   const authenticate=async signup=>{
@@ -762,7 +763,7 @@ function showCloud(){
  const pendingCount=Object.keys(cloud?.pending||{}).length;
  const lastSuccess=cloud?.lastSuccessfulAt?new Date(cloud.lastSuccessfulAt).toLocaleString('ru-RU',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'пока нет';
  const cloudDetails=signed?`Книг в облаке: ${cloud.remoteBooksCount||0} · Ожидают отправки: ${pendingCount} · Последняя успешная синхронизация: ${lastSuccess}`:'';
- openSheet('Облачная синхронизация',`<div class="prose"><p class="sync-state">${esc(cloud?.status||'Подключаем облако…')}</p>${signed?`<p class="small-copy muted">${esc(cloudDetails)}</p>`:''}${signed?`<p>Выполнен вход: ${esc(cloud.user.name)}</p>${import.meta.env.MODE==='pages'?'<button class="text-button" id="cloud-signout">Выйти из облака</button>':''}`:'<p>Войдите через ChatGPT на всех устройствах под одной учётной записью. Книги, настройки, закладки и место чтения будут доступны в вашем личном облаке.</p><a class="button primary" href="/signin-with-chatgpt?return_to=%2F" target="_top">Войти через ChatGPT</a>'}<p class="small-copy muted">Изменения сохраняются сначала на устройстве. Если сеть пропала, отправка повторится при подключении. Открытая страница не перескакивает из-за другого устройства.</p><button class="button secondary" id="sync-now">Синхронизировать сейчас</button>${remotePositions.length?'<h3>Места с других устройств</h3>':''}<div id="cloud-positions">${remotePositions.slice(0,20).map((r,i)=>{const b=books.find(b=>'position:'+b.id===r.key);return b?`<button class="chapter-row" data-remote="${i}"><span>${esc(b.title)}<small class="muted"> · ${new Date(r.clientUpdatedAt).toLocaleString('ru-RU')}</small></span></button>`:'';}).join('')}</div><p class="small-copy muted">Облако изолировано от ваших других приложений. Книги не доступны другим пользователям.</p></div>`);
+ openSheet('Облачная синхронизация',`<div class="prose"><p class="sync-state">${esc(cloud?.status||'Подключаем облако…')}</p>${signed?`<p class="small-copy muted">${esc(cloudDetails)}</p>`:''}${signed?`<p>Выполнен вход: ${esc(cloud.user.name)}</p>${staticBuild?'<button class="text-button" id="cloud-signout">Выйти из облака</button>':''}`:'<p>Войдите через ChatGPT на всех устройствах под одной учётной записью. Книги, настройки, закладки и место чтения будут доступны в вашем личном облаке.</p><a class="button primary" href="/signin-with-chatgpt?return_to=%2F" target="_top">Войти через ChatGPT</a>'}<p class="small-copy muted">Изменения сохраняются сначала на устройстве. Если сеть пропала, отправка повторится при подключении. Открытая страница не перескакивает из-за другого устройства.</p><button class="button secondary" id="sync-now">Синхронизировать сейчас</button>${remotePositions.length?'<h3>Места с других устройств</h3>':''}<div id="cloud-positions">${remotePositions.slice(0,20).map((r,i)=>{const b=books.find(b=>'position:'+b.id===r.key);return b?`<button class="chapter-row" data-remote="${i}"><span>${esc(b.title)}<small class="muted"> · ${new Date(r.clientUpdatedAt).toLocaleString('ru-RU')}</small></span></button>`:'';}).join('')}</div><p class="small-copy muted">Облако изолировано от ваших других приложений. Книги не доступны другим пользователям.</p></div>`);
  const signout=document.querySelector('#cloud-signout');if(signout)signout.onclick=async()=>{try{const {error}=await supabase.auth.signOut({scope:'local'});if(error)throw error;cloud.user=null;cloud.setStatus('Войти для синхронизации');showCloud();}catch(e){message(e.message,true);}};
  document.querySelector('#sync-now').onclick=async()=>{const b=document.querySelector('#sync-now');b.disabled=true;await cloud?.sync();showCloud();};
  document.querySelectorAll('[data-remote]').forEach(el=>el.onclick=async()=>{const record=remotePositions[Number(el.dataset.remote)],book=books.find(b=>'position:'+b.id===record.key);if(!book)return;closeSheet();if(current?.id!==book.id)await openBook(book.id);jump(record.payload.anchor);});
@@ -797,7 +798,7 @@ async function init(){
   if(!allBooks.some(b=>b.id==='sample')){const response=await fetch(import.meta.env.BASE_URL+'sample.fb2');if(!response.ok)throw new Error('Не удалось загрузить демонстрационный фрагмент.');const original=await response.arrayBuffer();const demo=await importBook(original,'sample.fb2');const book={...demo,id:'sample',original,fileName:'sample.fb2',addedAt:Date.now(),marks:[]};await storage.putBook(book);allBooks.push(book);}
   await loadAccountState(localOwner);
   await library();
-  if(import.meta.env.MODE==='pages'&&!authListenerRegistered){
+  if(staticBuild&&!authListenerRegistered){
    authListenerRegistered=true;
    // Subscribe before the first cloud request. A restored iOS PWA session may
    // become available after the initial check; INITIAL_SESSION recovers it.
@@ -865,7 +866,12 @@ async function init(){
    }
   });
  }catch(e){app.innerHTML=`<div class="startup-error"><h1>Библиотека недоступна</h1><p>${esc(e.message)}</p><button class="button primary" id="retry">Попробовать снова</button></div>`;document.querySelector('#retry').onclick=init;}
- if('serviceWorker' in navigator&&import.meta.env.PROD)navigator.serviceWorker.register(import.meta.env.MODE==='pages'?import.meta.env.BASE_URL+'sw.js':'/sw.js').catch(()=>message('Офлайн-режим не включился. Сохранение книг работает, но для открытия приложения понадобится сеть.',true));
+}
+// Start preparing the complete offline shell independently of cloud startup.
+if('serviceWorker' in navigator&&import.meta.env.PROD){
+ const wasControlled=!!navigator.serviceWorker.controller;
+ navigator.serviceWorker.addEventListener('controllerchange',()=>{if(wasControlled)message('Обновление готово. Оно откроется при следующем запуске приложения.');});
+ navigator.serviceWorker.register(staticBuild?import.meta.env.BASE_URL+'sw.js':'/sw.js').catch(()=>message('Офлайн-режим не включился. Сохранение книг работает, но для открытия приложения понадобится сеть.',true));
 }
 init();
 

@@ -39,7 +39,7 @@ export class CloudSync{
   }catch(e){this.setStatus(e.message||'Облако недоступно');}
  }
  setStatus(status){this.status=status;this.cb.status?.(status);}
- async api(url,options={}){if(import.meta.env.MODE==='pages')return supabaseTransport.api(url,options);if(url==='/api/cloud/identity')url='/api/cloud';const r=await fetch(url,{...options,credentials:'same-origin',cache:'no-store'});if(r.status===401){const e=new Error('Войдите через ChatGPT для синхронизации.');e.status=401;throw e;}if(!r.ok){let body;try{body=await r.json();}catch{}const e=new Error(body?.error||'Облако недоступно. Изменения сохранены на устройстве.');e.status=r.status;throw e;}return r;}
+ async api(url,options={}){if(['pages','portable'].includes(import.meta.env?.MODE))return supabaseTransport.api(url,options);if(url==='/api/cloud/identity')url='/api/cloud';const r=await fetch(url,{...options,credentials:'same-origin',cache:'no-store'});if(r.status===401){const e=new Error('Войдите через ChatGPT для синхронизации.');e.status=401;throw e;}if(!r.ok){let body;try{body=await r.json();}catch{}const e=new Error(body?.error||'Облако недоступно. Изменения сохранены на устройстве.');e.status=r.status;throw e;}return r;}
  pause(){this.paused=true;clearTimeout(this.timer);clearTimeout(this.retryTimer);this.timer=null;this.retryTimer=null;}
  resume(){this.paused=false;}
  canSync(){return !this.paused&&(this.cb.canSync?.()??true);}
